@@ -74,8 +74,8 @@ class ShareManifestTest {
         val text = build!!.readText()
         val versionCode = Regex("versionCode\\s*=\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
         val versionName = Regex("versionName\\s*=\\s*\"([^\"]+)\"").find(text)?.groupValues?.get(1)
-        assertTrue("versionCode 가 있어야 합니다", versionCode != null && versionCode >= 4)
-        assertTrue("이미 나간 1.1.3 다음 패치 버전이어야 합니다", versionName == "1.1.4")
+        assertTrue("versionCode 가 있어야 합니다", versionCode != null && versionCode >= 5)
+        assertTrue("이미 나간 1.1.4 다음 패치 버전이어야 합니다", versionName == "1.1.5")
 
         val wf = workflow
         assumeTrue("워크플로를 찾지 못했습니다", wf != null)
