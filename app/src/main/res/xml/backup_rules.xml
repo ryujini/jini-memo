@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  폰 자동 백업(Android 11 이하)에서 온디바이스 AI 모델(수백 MB)은 빼고 메모만 백업합니다.
+-->
+<full-backup-content>
+    <exclude domain="file" path="ondevice" />
+</full-backup-content>
