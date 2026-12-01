@@ -42,9 +42,12 @@ class DriveNotesSync(
     private var lastModified: String? = null
     private var pollJob: Job? = null
     private var uploadJob: Job? = null
+    /** 로그인해 동기화를 켜 둔 상태인지. 로그아웃하면 false 가 되어 드라이브를 건드리지 않습니다. */
+    private var active = false
 
     fun start() {
         stop()
+        active = true
         pollJob = scope.launch {
             onState(SyncState.SYNCING, null)
             try {
@@ -68,6 +71,7 @@ class DriveNotesSync(
     }
 
     fun stop() {
+        active = false
         pollJob?.cancel()
         uploadJob?.cancel()
         pollJob = null
@@ -79,6 +83,7 @@ class DriveNotesSync(
 
     /** 폰에서 저장한 뒤 부릅니다. 잠깐 모았다가 한 번에 올립니다. */
     fun publish() {
+        if (!active) return
         uploadJob?.cancel()
         uploadJob = scope.launch {
             delay(UPLOAD_DELAY_MS)
