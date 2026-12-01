@@ -16,14 +16,16 @@ data class NotesSnapshot(
  * 지운 메모도 `deleted: true` 로 남겨 두어 다른 폰에서도 삭제가 반영됩니다.
  *
  * v1.1.0 에서 손글씨(`ink`), 검색용 글자(`ocrText`), 사진(`image`), 잠금(`locked`/`pinHash`)이
- * 늘었습니다. v1.1.3 에서는 사진 여러 장·동영상 첨부(`media`)가 늘었습니다.
- * 예전(v1·v2) 파일을 읽어도 그대로 동작하고, 새 필드가 없으면 빈 값으로 채웁니다.
+ * 늘었습니다. v1.1.3 에서는 사진 여러 장·동영상 첨부(`media`)가, v1.1.6 에서는 본문 안에
+ * 넣은 음성·사진·동영상·첨부파일(`blocks`)이 늘었습니다.
+ * 예전(v1·v2·v3) 파일을 읽어도 그대로 동작하고, 새 필드가 없으면 빈 값으로 채웁니다.
+ * 예전 앱이 새 파일을 읽어도 모르는 필드는 무시하므로 메모 글자는 그대로 살아 있습니다.
  *
  * 안드로이드 클래스 없이 org.json 만 쓰므로 단위 테스트로 확인합니다.
  */
 object NotesJson {
 
-    const val VERSION = 3
+    const val VERSION = 4
     const val FILE_NAME = "jinimemo_notes.json"
 
     fun encode(notes: List<Note>, savedAt: Long = System.currentTimeMillis()): String {
@@ -39,6 +41,7 @@ object NotesJson {
                     if (note.image.isNotBlank()) put("image", note.image)
                     if (note.imageText.isNotBlank()) put("imageText", note.imageText)
                     if (note.media.isNotBlank()) put("media", note.media)
+                    if (note.blocks.isNotBlank()) put("blocks", note.blocks)
                     if (note.locked) put("locked", true)
                     if (note.pinHash.isNotBlank()) put("pinHash", note.pinHash)
                     put("updatedAt", note.updatedAt)
@@ -72,6 +75,7 @@ object NotesJson {
                         image = item.optString("image"),
                         imageText = item.optString("imageText"),
                         media = item.optString("media"),
+                        blocks = item.optString("blocks"),
                         locked = item.optBoolean("locked"),
                         pinHash = item.optString("pinHash"),
                         updatedAt = item.optLong("updatedAt"),

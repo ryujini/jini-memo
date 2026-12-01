@@ -70,7 +70,7 @@ fun SettingsScreen(
     onDeleteModel: () -> Unit,
     onImportModel: () -> Unit,
     onCheckUpdate: () -> Unit,
-    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenReleasePage: () -> Unit,
 ) {
     Scaffold(
@@ -229,17 +229,35 @@ fun SettingsScreen(
                         Spacer(Modifier.size(8.dp))
                         Text("GitHub 에서 최신 릴리스를 확인하는 중…", style = MaterialTheme.typography.bodySmall)
                     }
+                    state.update.downloading -> Column {
+                        Text(
+                            state.update.label.ifBlank { "새 버전을 미리 받는 중…" },
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        val percent = state.update.percent
+                        if (percent != null) {
+                            LinearProgressIndicator(
+                                progress = { percent },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            )
+                        }
+                    }
                     state.update.error != null -> Text(
                         state.update.error,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    state.update.checked && state.update.latest -> Text(
+                    state.update.latest -> Text(
                         "지금이 최신 버전입니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    state.update.info != null && !state.update.latest -> Text(
+                    state.update.readyVersion != null -> Text(
+                        "새 버전 v${state.update.readyVersion} 을(를) 미리 받아 두었습니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    state.update.info != null -> Text(
                         "새 버전 v${state.update.info.version} 이 있습니다.",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
@@ -249,16 +267,22 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 4.dp),
                 ) {
-                    OutlinedButton(onClick = onCheckUpdate, enabled = !state.update.checking) {
+                    OutlinedButton(
+                        onClick = onCheckUpdate,
+                        enabled = !state.update.checking && !state.update.downloading,
+                    ) {
                         Text("최신 버전 확인")
                     }
-                    if (state.update.info != null && !state.update.latest) {
-                        Button(onClick = onDownloadUpdate) { Text("업데이트 받기") }
+                    if (state.update.readyVersion != null) {
+                        Button(onClick = onInstallUpdate) { Text("업데이트 설치") }
+                    }
+                    if (state.update.info != null || state.update.readyVersion != null) {
                         TextButton(onClick = onOpenReleasePage) { Text("릴리스 페이지") }
                     }
                 }
                 Text(
-                    "GitHub 릴리스(${UpdateChecker.REPO})를 확인해 새 버전이 있으면 내려받기를 시작합니다. 설치 화면은 알림을 눌러 열 수 있습니다.",
+                    "앱을 열 때마다 GitHub 릴리스(${UpdateChecker.REPO})를 조용히 확인해 새 버전을 미리 받아 둡니다. " +
+                        "다 받으면 앱 안에 업데이트 창이 뜨고, 누르면 바로 설치 화면이 열립니다.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

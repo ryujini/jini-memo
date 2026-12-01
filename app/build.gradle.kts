@@ -1,8 +1,20 @@
+import org.gradle.api.tasks.testing.Test
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     // google-services.json 을 읽어 Firebase 설정(리소스)을 만들어 주는 플러그인
     id("com.google.gms.google-services")
+}
+
+// Robolectric 은 받은 파일(android-all)을 user.home 아래에 둡니다.
+// 일부 빌드 환경에서 JVM 의 user.home 이 비정상 값("?")이라 받을 자리를 못 찾는 경우가 있어,
+// HOME 환경변수를 그대로 넘겨 줍니다(CI·일반 PC 에서는 둘이 같아 영향이 없습니다).
+tasks.withType<Test>().configureEach {
+    System.getenv("HOME")?.takeIf { it.isNotBlank() }?.let { systemProperty("user.home", it) }
+    // 작은 빌드 컴퓨터에서도 스레드를 너무 많이 만들지 않게 합니다.
+    maxParallelForks = 1
+    jvmArgs("-XX:ActiveProcessorCount=1")
 }
 
 // 릴리스 서명: CI(GitHub Actions)가 secret 에서 풀어 놓은 키스토어 경로를
@@ -20,8 +32,8 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = 8
+        versionName = "1.1.6"
 
         // 내장 Gemini 키. 공개 저장소에 키 원문을 적지 않으려고, CI(GitHub Actions)가
         // secret(GEMINI_API_KEY)을 환경변수로 넘겨 줄 때만 빌드에 들어갑니다.
@@ -93,6 +105,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -137,4 +153,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+
+    // 안드로이드 클래스(SharedPreferences·FileProvider 등)를 쓰는 부분을 컴퓨터에서 검사합니다.
+    testImplementation("org.robolectric:robolectric:4.12.2")
+    testImplementation("androidx.test:core:1.5.0")
 }

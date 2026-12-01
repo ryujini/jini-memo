@@ -1,9 +1,5 @@
 package com.jinisoft.jinimemo.update
 
-import android.app.DownloadManager
-import android.content.Context
-import android.net.Uri
-import android.os.Environment
 import com.jinisoft.jinimemo.data.Version
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -104,32 +100,10 @@ object UpdateChecker {
     }
 
     /**
-     * 새 APK 를 폰의 다운로드 폴더로 받습니다. 앱이 직접 설치하지 않으므로 설치 권한이 필요 없고,
-     * 다운로드 알림을 누르면 폰의 기본 설치 화면이 열립니다. 시작하지 못하면 false.
+     * v1.1.6 부터는 `DownloadManager` 를 쓰지 않습니다. 받아 두기·설치 화면 열기는
+     * [UpdateService] 와 [UpdateManager] 가 앱 전용 폴더(`cacheDir/updates`)와
+     * `FileProvider` 로 맡습니다.
      */
-    fun download(context: Context, info: Info): Boolean {
-        return try {
-        val url = info.apkUrl ?: return false
-        val name = info.apkName ?: "jini-memo-v${info.version}.apk"
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle(name)
-            .setDescription("지니메모 v${info.version} 내려받는 중")
-            .setMimeType("application/vnd.android.package-archive")
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .addRequestHeader("User-Agent", "JiniMemo")
-        try {
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-        } catch (t: Throwable) {
-            // 안드로이드 9 이하에서 저장소 권한이 없으면 앱 전용 폴더로 받습니다.
-            request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, name)
-        }
-        manager.enqueue(request)
-        true
-        } catch (e: Exception) {
-            false
-        }
-    }
 
     /** 릴리스 페이지 주소(브라우저로 열기). */
     fun pageUrl(info: Info?): String = info?.pageUrl?.takeIf { it.isNotBlank() }

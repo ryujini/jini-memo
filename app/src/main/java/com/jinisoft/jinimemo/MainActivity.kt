@@ -43,6 +43,7 @@ import com.jinisoft.jinimemo.ui.OcrDialogView
 import com.jinisoft.jinimemo.ui.PinPromptDialog
 import com.jinisoft.jinimemo.ui.SettingsScreen
 import com.jinisoft.jinimemo.ui.SummaryDialogView
+import com.jinisoft.jinimemo.ui.UpdateReadyDialog
 import com.jinisoft.jinimemo.ui.theme.JiniMemoTheme
 import com.jinisoft.jinimemo.ui.theme.PaperTexture
 import com.jinisoft.jinimemo.update.UpdateChecker
@@ -61,11 +62,26 @@ class MainActivity : ComponentActivity() {
     /**
      * 메모에 붙일 사진·동영상. 안드로이드 기본 사진 선택기로 한 번에 여러 개를 고릅니다
      * (권한 요청 없음). 사진과 동영상을 함께 고를 수 있습니다.
+     * 삽입 메뉴에서 열었으면 고른 자리에, 사진 줄에서 열었으면 예전처럼 사진 줄에 붙습니다.
      */
     private val mediaPicker = registerForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(Media.MAX_ITEMS)
     ) { uris ->
-        if (uris.isNotEmpty()) viewModel.attachMedia(uris)
+        if (uris.isEmpty()) viewModel.cancelInlineInsert() else viewModel.attachMedia(uris)
+    }
+
+    /** 본문에 넣을 문서·파일(삽입 메뉴의 📎). 여러 개를 한 번에 고를 수 있습니다. */
+    private val documentPicker = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) viewModel.cancelInlineInsert() else viewModel.attachDocuments(uris)
+    }
+
+    /** 음성 메모 녹음 권한. 허용하면 바로 녹음을 시작합니다. */
+    private val recordPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.startVoiceRecording() else viewModel.voicePermissionDenied()
     }
 
     /**
@@ -168,7 +184,7 @@ class MainActivity : ComponentActivity() {
                                 onDeleteModel = viewModel::deleteOnDeviceModel,
                                 onImportModel = { modelPicker.launch(arrayOf("*/*")) },
                                 onCheckUpdate = viewModel::checkForUpdate,
-                                onDownloadUpdate = viewModel::startUpdateDownload,
+                                onInstallUpdate = viewModel::installUpdate,
                                 onOpenReleasePage = {
                                     val url = UpdateChecker.pageUrl(state.update.info)
                                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -186,6 +202,31 @@ class MainActivity : ComponentActivity() {
                                 onDeleteNoteById = viewModel::deleteNote,
                                 onTitleChange = viewModel::setTitle,
                                 onContentChange = viewModel::setContent,
+                                onBodyChange = viewModel::setBody,
+                                onBodyCursor = viewModel::setBodyCursor,
+                                onInsertVoice = {
+                                    viewModel.beginInlineInsert()
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) viewModel.startVoiceRecording()
+                                    else recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                onInsertMedia = {
+                                    viewModel.beginInlineInsert()
+                                    mediaPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                },
+                                onInsertFile = {
+                                    viewModel.beginInlineInsert()
+                                    documentPicker.launch(arrayOf("*/*"))
+                                },
+                                onStopVoice = viewModel::stopVoiceRecording,
+                                onCancelVoice = viewModel::cancelVoiceRecording,
+                                onRemoveBlock = viewModel::removeBlock,
+                                onPlayAudio = viewModel::toggleBlockAudio,
                                 onOpenSettings = { showSettings = true },
                                 onToggleSpeak = viewModel::toggleSpeak,
                                 onPickMedia = {
@@ -234,6 +275,15 @@ class MainActivity : ComponentActivity() {
                             OcrDialogView(
                                 dialog = dialog,
                                 onDismiss = viewModel::closeOcrDialog,
+                            )
+                        }
+
+                        // 새 버전을 미리 받아 두었으면 "지금 바로 업데이트할까요?" 를 띄웁니다.
+                        state.update.offerVersion?.let { version ->
+                            UpdateReadyDialog(
+                                version = version,
+                                onUpdate = viewModel::installUpdate,
+                                onLater = viewModel::laterUpdate,
                             )
                         }
 

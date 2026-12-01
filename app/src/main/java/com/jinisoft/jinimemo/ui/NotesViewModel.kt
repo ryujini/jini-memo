@@ -19,14 +19,20 @@ import com.jinisoft.jinimemo.auth.DriveConsentRequired
 import com.jinisoft.jinimemo.auth.GoogleAuth
 import com.jinisoft.jinimemo.data.Ink
 import com.jinisoft.jinimemo.data.InkStroke
+import com.jinisoft.jinimemo.data.BlockItem
+import com.jinisoft.jinimemo.data.Blocks
 import com.jinisoft.jinimemo.data.Media
 import com.jinisoft.jinimemo.data.MediaItem
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.data.NotesLocalStore
 import com.jinisoft.jinimemo.data.Pin
+import com.jinisoft.jinimemo.data.Version
 import com.jinisoft.jinimemo.drive.DriveClient
 import com.jinisoft.jinimemo.media.AttachmentStore
+import com.jinisoft.jinimemo.media.AudioPlayer
+import com.jinisoft.jinimemo.media.BlockStore
+import com.jinisoft.jinimemo.media.VoiceRecorder
 import com.jinisoft.jinimemo.model.ModelShare
 import com.jinisoft.jinimemo.model.ModelStatus
 import com.jinisoft.jinimemo.model.ModelStore
@@ -40,7 +46,10 @@ import com.jinisoft.jinimemo.sync.SyncState
 import com.jinisoft.jinimemo.tts.NoteTts
 import com.jinisoft.jinimemo.update.ModelDownloadBus
 import com.jinisoft.jinimemo.update.ModelDownloadService
+import com.jinisoft.jinimemo.update.UpdateBus
 import com.jinisoft.jinimemo.update.UpdateChecker
+import com.jinisoft.jinimemo.update.UpdateManager
+import com.jinisoft.jinimemo.update.UpdateService
 import com.jinisoft.jinimemo.widget.MemoWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,14 +95,22 @@ data class OcrDialog(
     val error: String? = null,
 )
 
-/** 최신 버전 확인 결과. */
+/** 최신 버전 확인·미리 받기·설치 대기 상태. */
 data class UpdateUi(
     val checking: Boolean = false,
     val checked: Boolean = false,
     val info: UpdateChecker.Info? = null,
     val error: String? = null,
     val latest: Boolean = false,
-    val starting: Boolean = false,
+    /** 미리 받는 중인지, 얼마나 받았는지. */
+    val downloading: Boolean = false,
+    val percent: Float? = null,
+    val label: String = "",
+    /** 다 받아서 바로 설치할 수 있는 버전. */
+    val readyVersion: String? = null,
+    /** 앱 안에 "지금 바로 업데이트할까요?" 를 띄울 버전. */
+    val offerVersion: String? = null,
+    val installing: Boolean = false,
 )
 
 /** 화면이 그리는 데 필요한 모든 상태. */
@@ -128,6 +145,15 @@ data class NotesUiState(
     /** 메모에 붙인 사진·동영상(붙인 순서). 첫 사진은 저장할 때 [Note.image] 칸으로도 함께 둡니다. */
     val attachments: List<MediaItem> = emptyList(),
     val imageText: String = "",
+
+    // -- 본문 안에 넣은 첨부 (v1.1.6) --------------------------------------
+    /** 본문 안에 넣은 음성 메모·사진·동영상·첨부파일([BlockItem.position] 자리에 그립니다). */
+    val blocks: List<BlockItem> = emptyList(),
+    /** 마지막으로 커서가 있던 본문 글자 위치. 삽입 메뉴가 이 자리에 넣습니다. */
+    val cursorAt: Int = 0,
+    /** 음성 메모를 녹음하는 중인지. */
+    val recording: Boolean = false,
+    val recordingStartedAt: Long = 0L,
 
     // -- 잠금 ------------------------------------------------------------
     val locked: Boolean = false,
@@ -168,6 +194,9 @@ data class NotesUiState(
 ) {
     /** 지금 메모에 붙인 사진·동영상이 있는지. */
     val hasAttachments: Boolean get() = attachments.isNotEmpty()
+
+    /** 본문 안에 넣은 첨부가 있는지. */
+    val hasInlineBlocks: Boolean get() = blocks.isNotEmpty()
 
     /** 지금 메모에 붙인 동영상이 있는지. */
     val hasVideoAttachment: Boolean get() = attachments.any { it.isVideo }
@@ -213,9 +242,12 @@ data class NotesUiState(
     val updateLabel: String
         get() = when {
             update.checking -> "확인 중…"
+            update.downloading && update.percent != null -> "새 버전 내려받는 중 ${(update.percent * 100).toInt()}%"
+            update.downloading -> update.label.ifBlank { "새 버전 받는 중…" }
             update.error != null -> "확인 실패"
+            update.readyVersion != null -> "새 버전 v${update.readyVersion} 준비됨"
             update.latest -> "최신 버전입니다"
-            update.checked && update.info != null -> "새 버전 v${update.info.version}"
+            update.info != null -> "새 버전 v${update.info.version}"
             else -> "아직 확인하지 않음"
         }
 }
@@ -245,6 +277,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private var settings: AppSettings = AppSettings()
     /** 드라이브에서 처음 불러오는 중인지. 다 불러오면 화면의 로딩 표시를 감춥니다. */
     private var initialSyncPending = false
+    /** 삽입 메뉴로 고른 사진·파일을 넣을 자리(고르는 화면을 다녀오는 동안 기억). */
+    private var pendingInsertAt: Int? = null
+    /** 본문 자리에서 녹음하는 음성 메모. */
+    private var recorder: VoiceRecorder? = null
 
     private val tts = NoteTts(app) { speaking, voice, error ->
         _state.update { it.copy(ttsSpeaking = speaking, ttsVoice = voice) }
@@ -288,6 +324,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             else -> refreshSharedModel()
         }
         watchModelDownloads()
+        watchUpdates()
+        autoCheckUpdate()
         reload()
         googleAuth.currentUser?.let { user ->
             _state.update { it.copy(accountEmail = user.email) }
@@ -404,6 +442,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 ocrText = "",
                 attachments = emptyList(),
                 imageText = "",
+                blocks = emptyList(),
+                cursorAt = 0,
+                recording = false,
+                recordingStartedAt = 0L,
                 locked = false,
                 pinHash = "",
                 editorMode = EditorMode.TEXT,
@@ -511,9 +553,12 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val inkJson = if (current.strokes.isEmpty()) "" else Ink.encode(current.strokes)
         // 첫 사진은 예전 버전과 호환되는 image 칸에, 나머지 사진·동영상은 media 칸에 둡니다.
         val (imageField, mediaJson) = Media.fieldsOf(current.attachments)
+        // 본문 안에 넣은 첨부는 글자 위치와 함께 blocks 칸에 둡니다.
+        val blocksJson = Blocks.encode(current.blocks)
         val imageText = if (imageField.isBlank()) "" else current.imageText
         if (current.title.isBlank() && current.content.isBlank() && inkJson.isBlank() &&
-            current.ocrText.isBlank() && imageField.isBlank() && mediaJson.isBlank() && !current.editingSaved
+            current.ocrText.isBlank() && imageField.isBlank() && mediaJson.isBlank() &&
+            blocksJson.isBlank() && !current.editingSaved
         ) {
             return
         }
@@ -527,6 +572,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             image = imageField,
             imageText = imageText,
             media = mediaJson,
+            blocks = blocksJson,
             locked = current.locked,
             pinHash = current.pinHash,
             updatedAt = System.currentTimeMillis(),
@@ -712,11 +758,16 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     // -- 사진·동영상 --------------------------------------------------------
 
     /**
-     * 고른 사진·동영상 여러 개를 한 번에 붙입니다(사진·비디오 버튼).
-     * 첫 사진 속 글자는 읽어 검색에 쓰이게 합니다.
+     * 고른 사진·동영상 여러 개를 한 번에 붙입니다(사진·비디오 단추).
+     * 삽입 메뉴에서 골랐으면([pendingInsertAt]) 본문 그 자리에 넣고,
+     * 아니면 예전처럼 메모 위 사진 줄에 붙입니다.
      */
     fun attachMedia(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        if (pendingInsertAt != null) {
+            insertInlineMedia(uris)
+            return
+        }
         if (_state.value.selectedId == null) newNote()
         val room = (Media.MAX_ITEMS - _state.value.attachments.size).coerceAtLeast(0)
         if (room == 0) {
@@ -801,6 +852,190 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             persist()
             _state.update { it.copy(message = "첨부를 지웠습니다.") }
         }
+    }
+
+    // -- 본문 안에 넣은 첨부 (v1.1.6) ---------------------------------------
+
+    /** 본문 글자 토막이 바뀌면 본문과 첨부 위치를 함께 저장합니다. */
+    fun setBody(content: String, blocks: List<BlockItem>) {
+        ensureEditingId()
+        _state.update { it.copy(content = content, blocks = blocks) }
+        scheduleSave()
+    }
+
+    /** 커서 위치를 기억해 둡니다(삽입 메뉴가 이 자리에 넣습니다). */
+    fun setBodyCursor(offset: Int) {
+        if (_state.value.cursorAt != offset) _state.update { it.copy(cursorAt = offset) }
+    }
+
+    /** 삽입 메뉴를 열기 직전: 지금 커서 자리를 기억합니다. */
+    fun beginInlineInsert() {
+        pendingInsertAt = _state.value.cursorAt.coerceIn(0, _state.value.content.length)
+    }
+
+    /** 사진·파일 고르기를 취소했을 때. */
+    fun cancelInlineInsert() {
+        pendingInsertAt = null
+    }
+
+    /** 넣을 자리(삽입 메뉴로 고른 자리, 없으면 지금 커서 자리). */
+    private fun insertPoint(): Int =
+        (pendingInsertAt ?: _state.value.cursorAt).coerceIn(0, _state.value.content.length)
+
+    /** 본문 [at] 자리에 첨부를 넣고 저장합니다. */
+    private fun insertBlocksAt(at: Int, items: List<BlockItem>) {
+        if (items.isEmpty()) return
+        val current = _state.value
+        val (content, blocks) = Blocks.insert(current.content, current.blocks, at, items)
+        _state.update { it.copy(content = content, blocks = blocks, cursorAt = at) }
+        persist()
+    }
+
+    /** 삽입 메뉴에서 고른 사진·동영상을 본문 그 자리에 넣습니다. */
+    private fun insertInlineMedia(uris: List<Uri>) {
+        val at = insertPoint()
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "사진·비디오를 준비하는 중…") }
+            val room = (Blocks.MAX_ITEMS - _state.value.blocks.size).coerceAtLeast(0)
+            val picked = uris.take(room)
+            val results = withContext(Dispatchers.IO) {
+                picked.map { uri -> BlockStore.importMedia(getApplication(), uri) }
+            }
+            val added = results.mapNotNull { it.item }
+            val error = results.firstNotNullOfOrNull { it.error }
+            pendingInsertAt = null
+            _state.update { it.copy(busyLabel = null) }
+            if (added.isEmpty()) {
+                _state.update { it.copy(message = error ?: "사진이나 동영상을 넣지 못했습니다.") }
+                return@launch
+            }
+            insertBlocksAt(at, added)
+            _state.update {
+                it.copy(
+                    message = when {
+                        error != null -> error
+                        uris.size > added.size -> "${added.size}개를 넣었어요. 본문에는 ${Blocks.MAX_ITEMS}개까지 넣을 수 있습니다."
+                        else -> "본문에 ${added.size}개를 넣었습니다."
+                    }
+                )
+            }
+        }
+    }
+
+    /** 삽입 메뉴에서 고른 문서·파일을 본문 그 자리에 넣습니다. */
+    fun attachDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val at = insertPoint()
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "파일을 넣는 중…") }
+            val room = (Blocks.MAX_ITEMS - _state.value.blocks.size).coerceAtLeast(0)
+            val picked = uris.take(room)
+            val results = withContext(Dispatchers.IO) {
+                picked.map { uri -> BlockStore.importDocument(getApplication(), uri) }
+            }
+            val added = results.mapNotNull { it.item }
+            val error = results.firstNotNullOfOrNull { it.error }
+            pendingInsertAt = null
+            _state.update { it.copy(busyLabel = null) }
+            if (added.isEmpty()) {
+                _state.update { it.copy(message = error ?: "파일을 넣지 못했습니다.") }
+                return@launch
+            }
+            insertBlocksAt(at, added)
+            _state.update {
+                it.copy(
+                    message = when {
+                        error != null -> error
+                        else -> "첨부파일 ${added.size}개를 본문에 넣었습니다."
+                    }
+                )
+            }
+        }
+    }
+
+    /** 본문에서 첨부를 지웁니다(음성·동영상·파일은 폰 안 파일도 함께 정리). */
+    fun removeBlock(item: BlockItem) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { BlockStore.delete(getApplication(), item) }
+            if (AudioPlayer.isPlaying(item.id)) AudioPlayer.stop()
+            _state.update { it.copy(blocks = Blocks.remove(it.blocks, item.id)) }
+            persist()
+            _state.update { it.copy(message = "본문에서 지웠습니다.") }
+        }
+    }
+
+    /** 본문에 넣은 음성 메모를 그 자리에서 재생/멈춤. */
+    fun toggleBlockAudio(item: BlockItem) {
+        val file = BlockStore.fileOf(getApplication(), item)
+        if (file == null) {
+            _state.update { it.copy(message = "음성 파일을 찾지 못했습니다.") }
+            return
+        }
+        if (!AudioPlayer.toggle(item.id, file)) {
+            _state.update { it.copy(message = "음성 메모를 재생하지 못했습니다.") }
+        }
+    }
+
+    /** 삽입 메뉴의 `🎤 음성 메모` — 지금 자리에서 바로 녹음을 시작합니다. */
+    fun startVoiceRecording() {
+        if (_state.value.recording) return
+        val at = insertPoint()
+        val created = VoiceRecorder(getApplication())
+        if (created.start() == null) {
+            pendingInsertAt = null
+            _state.update {
+                it.copy(message = "녹음을 시작하지 못했습니다. 마이크를 쓰는 다른 앱을 닫고 다시 해 보세요.")
+            }
+            return
+        }
+        AudioPlayer.stop()
+        recorder = created
+        pendingInsertAt = at
+        _state.update {
+            it.copy(
+                recording = true,
+                recordingStartedAt = System.currentTimeMillis(),
+                cursorAt = at,
+            )
+        }
+    }
+
+    /** 녹음을 끝내고 그 자리에 음성 메모를 넣습니다. */
+    fun stopVoiceRecording() {
+        val current = recorder ?: return
+        recorder = null
+        val result = current.stop()
+        _state.update { it.copy(recording = false) }
+        if (result == null) {
+            pendingInsertAt = null
+            _state.update { it.copy(message = "녹음을 저장하지 못했습니다.") }
+            return
+        }
+        val (file, duration) = result
+        if (duration < 600L) {
+            file.delete()
+            pendingInsertAt = null
+            _state.update { it.copy(message = "녹음이 너무 짧아 넣지 않았습니다.") }
+            return
+        }
+        val item = current.itemOf(file, duration)
+        insertBlocksAt(insertPoint(), listOf(item))
+        pendingInsertAt = null
+        _state.update { it.copy(message = "음성 메모를 본문에 넣었습니다.") }
+    }
+
+    /** 녹음을 버립니다. */
+    fun cancelVoiceRecording() {
+        recorder?.cancel()
+        recorder = null
+        pendingInsertAt = null
+        _state.update { it.copy(recording = false) }
+    }
+
+    /** 마이크 권한을 거절했을 때. */
+    fun voicePermissionDenied() {
+        pendingInsertAt = null
+        _state.update { it.copy(message = "마이크 권한을 허용해야 음성 메모를 녹음할 수 있습니다.") }
     }
 
     // -- 홈 화면 위젯 ------------------------------------------------------
@@ -1236,39 +1471,122 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     // -- 최신 버전 ---------------------------------------------------------
 
-    fun checkForUpdate() {
-        if (_state.value.update.checking) return
-        _state.update { it.copy(update = it.update.copy(checking = true, error = null)) }
-        viewModelScope.launch {
-            val result = UpdateChecker.fetch()
-            val local = com.jinisoft.jinimemo.BuildConfig.VERSION_NAME
-            val info = result.info
+    /**
+     * 앱을 열 때마다 조용히 새 버전을 확인하고 미리 받아 둡니다(사용자 조작 없음).
+     * 이미 다 받아 둔 새 버전이 있으면 바로 "지금 업데이트할까요?" 를 띄웁니다.
+     */
+    private fun autoCheckUpdate() {
+        val app = getApplication<Application>()
+        val local = com.jinisoft.jinimemo.BuildConfig.VERSION_NAME
+        val ready = UpdateManager.readyVersion(app)
+        if (ready != null && Version.isNewer(ready, local) && !UpdateManager.isDeferred(app, ready)) {
             _state.update {
                 it.copy(
-                    update = UpdateUi(
-                        checking = false,
-                        checked = true,
-                        info = info,
-                        error = result.error,
-                        latest = info != null && !UpdateChecker.hasUpdate(local, info),
-                    )
+                    update = it.update.copy(checked = true, readyVersion = ready, offerVersion = ready),
                 )
+            }
+            return
+        }
+        UpdateService.checkAndDownload(app, force = false)
+    }
+
+    /** 포그라운드 서비스가 알려 주는 새 버전 진행 상황을 화면 상태로 옮깁니다. */
+    private fun watchUpdates() {
+        viewModelScope.launch {
+            UpdateBus.state.collect { bus ->
+                val app = getApplication<Application>()
+                val local = com.jinisoft.jinimemo.BuildConfig.VERSION_NAME
+                val offer = bus.readyVersion?.takeIf { version ->
+                    Version.isNewer(version, local) &&
+                        !UpdateManager.isDeferred(app, version) &&
+                        _state.value.update.offerVersion == null &&
+                        !_state.value.update.installing
+                }
+                _state.update { current ->
+                    current.copy(
+                        update = current.update.copy(
+                            checking = bus.checking,
+                            checked = bus.upToDate || bus.info != null || bus.error != null || bus.readyVersion != null,
+                            info = bus.info ?: current.update.info,
+                            error = bus.error,
+                            latest = bus.upToDate,
+                            downloading = bus.downloading,
+                            percent = bus.percent,
+                            label = bus.label,
+                            readyVersion = bus.readyVersion ?: current.update.readyVersion,
+                            offerVersion = offer ?: current.update.offerVersion,
+                        )
+                    )
+                }
+                val message = bus.message
+                if (message != null) {
+                    UpdateBus.consumeMessage()
+                    _state.update { it.copy(message = message) }
+                }
             }
         }
     }
 
-    /** 새 버전 내려받기를 시작합니다(다운로드 알림 → 폰 기본 설치 화면). */
-    fun startUpdateDownload() {
-        val info = _state.value.update.info ?: return
-        val started = UpdateChecker.download(getApplication(), info)
+    /** 설정의 '최신 버전 확인' — '나중에'를 눌러 둔 버전이라도 다시 받습니다. */
+    fun checkForUpdate() {
+        if (_state.value.update.checking || _state.value.update.downloading) return
+        _state.update { it.copy(update = it.update.copy(checking = true, error = null, latest = false)) }
+        UpdateService.checkAndDownload(getApplication(), force = true)
+    }
+
+    /** "업데이트" 를 누른 때: 기다림 없이 바로 설치 화면을 엽니다. */
+    fun installUpdate() {
+        val app = getApplication<Application>()
+        val version = _state.value.update.offerVersion ?: _state.value.update.readyVersion ?: return
+        val file = UpdateManager.downloadedFile(app, version)
+        if (file == null) {
+            UpdateManager.forgetReady(app)
+            _state.update {
+                it.copy(
+                    update = it.update.copy(readyVersion = null, offerVersion = null),
+                    message = "받아 둔 설치 파일이 없습니다. 설정에서 다시 받아 주세요.",
+                )
+            }
+            return
+        }
+        if (!UpdateManager.canInstall(app)) {
+            val opened = UpdateManager.openUnknownSources(app)
+            _state.update {
+                it.copy(
+                    message = if (opened) {
+                        "설정에서 지니메모의 '알 수 없는 앱 설치'를 허용한 뒤 다시 '업데이트'를 눌러 주세요."
+                    } else {
+                        "설정에서 지니메모의 '알 수 없는 앱 설치'를 허용해 주세요."
+                    }
+                )
+            }
+            return
+        }
+        AudioPlayer.stop()
+        val started = UpdateManager.install(app, file)
         _state.update {
             it.copy(
-                update = it.update.copy(starting = false),
+                update = it.update.copy(
+                    installing = started,
+                    offerVersion = if (started) null else it.update.offerVersion,
+                ),
                 message = if (started) {
-                    "v${info.version} 내려받기를 시작했습니다. 끝나면 알림을 눌러 설치해 주세요."
+                    "v$version 설치 화면을 열었습니다. '업데이트'를 눌러 주세요."
                 } else {
-                    "내려받기를 시작하지 못했습니다. GitHub 릴리스 페이지에서 직접 받아 주세요."
+                    "설치 화면을 열지 못했습니다. GitHub 릴리스에서 직접 받아 주세요."
                 },
+            )
+        }
+    }
+
+    /** "나중에" 를 누른 때: 이 버전은 다시 묻지 않습니다(더 새 버전이 나오면 다시 물어봅니다). */
+    fun laterUpdate() {
+        val version = _state.value.update.offerVersion
+        if (version != null) UpdateManager.defer(getApplication(), version)
+        _state.update {
+            it.copy(
+                update = it.update.copy(offerVersion = null, installing = false),
+                message = if (version != null) "나중에 업데이트할 수 있습니다. 설정 › 최신 버전에서 다시 설치할 수 있어요." else null,
             )
         }
     }
@@ -1377,6 +1695,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        recorder?.cancel()
+        recorder = null
+        AudioPlayer.stop()
         tts.release()
         OnDeviceLlm.release()
         super.onCleared()
@@ -1403,6 +1724,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 ocrText = note.ocrText,
                 attachments = Media.forNote(note.image, note.media),
                 imageText = note.imageText,
+                blocks = Blocks.decode(note.blocks),
+                cursorAt = 0,
                 locked = note.locked,
                 pinHash = note.pinHash,
                 strokes = strokes,
@@ -1433,6 +1756,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         ocrText = selectedNote.ocrText,
                         attachments = Media.forNote(selectedNote.image, selectedNote.media),
                         imageText = selectedNote.imageText,
+                        blocks = Blocks.decode(selectedNote.blocks),
                         locked = selectedNote.locked,
                         pinHash = selectedNote.pinHash,
                         strokes = strokes,
@@ -1453,6 +1777,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         ocrText = "",
                         attachments = emptyList(),
                         imageText = "",
+                        blocks = emptyList(),
+                        cursorAt = 0,
                         strokes = emptyList(),
                         selectedStrokes = emptySet(),
                         locked = false,

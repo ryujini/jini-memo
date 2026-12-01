@@ -70,11 +70,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jinisoft.jinimemo.data.BlockItem
 import com.jinisoft.jinimemo.data.InkPoint
 import com.jinisoft.jinimemo.data.InkStroke
+import com.jinisoft.jinimemo.data.MediaItem
+import com.jinisoft.jinimemo.data.MediaType
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.media.AttachmentStore
+import com.jinisoft.jinimemo.media.AudioPlayer
+import com.jinisoft.jinimemo.media.BlockStore
 
 /**
  * 메모 화면.
@@ -96,6 +102,15 @@ fun NotesScreen(
     onDeleteNoteById: (String) -> Unit,
     onTitleChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
+    onBodyChange: (String, List<BlockItem>) -> Unit,
+    onBodyCursor: (Int) -> Unit,
+    onInsertVoice: () -> Unit,
+    onInsertMedia: () -> Unit,
+    onInsertFile: () -> Unit,
+    onStopVoice: () -> Unit,
+    onCancelVoice: () -> Unit,
+    onRemoveBlock: (BlockItem) -> Unit,
+    onPlayAudio: (BlockItem) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleSpeak: () -> Unit,
     onPickMedia: () -> Unit,
@@ -117,6 +132,7 @@ fun NotesScreen(
     onClearSelection: () -> Unit,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
+    var insertOpen by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -174,7 +190,15 @@ fun NotesScreen(
                         }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text("사진·비디오") },
+                                text = { Text("본문에 넣기 (음성·사진·파일)") },
+                                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                                onClick = {
+                                    moreOpen = false
+                                    insertOpen = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("사진·비디오 줄에 붙이기") },
                                 leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                 onClick = {
                                     moreOpen = false
@@ -218,6 +242,13 @@ fun NotesScreen(
                 state = state,
                 onTitleChange = onTitleChange,
                 onContentChange = onContentChange,
+                onBodyChange = onBodyChange,
+                onBodyCursor = onBodyCursor,
+                onOpenInsert = { insertOpen = true },
+                onStopVoice = onStopVoice,
+                onCancelVoice = onCancelVoice,
+                onRemoveBlock = onRemoveBlock,
+                onPlayAudio = onPlayAudio,
                 onEditorMode = onEditorMode,
                 onInkTool = onInkTool,
                 onInkColor = onInkColor,
@@ -282,6 +313,24 @@ fun NotesScreen(
                     }
                 }
             }
+            // 본문에 넣을 것 고르는 메뉴(본문을 꾹 누르거나 ＋ 삽입/더 보기에서).
+            if (insertOpen) {
+                InsertSheet(
+                    onDismiss = { insertOpen = false },
+                    onVoice = {
+                        insertOpen = false
+                        onInsertVoice()
+                    },
+                    onMedia = {
+                        insertOpen = false
+                        onInsertMedia()
+                    },
+                    onFile = {
+                        insertOpen = false
+                        onInsertFile()
+                    },
+                )
+            }
         }
     }
 }
@@ -301,6 +350,13 @@ private fun NoteEditor(
     state: NotesUiState,
     onTitleChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
+    onBodyChange: (String, List<BlockItem>) -> Unit,
+    onBodyCursor: (Int) -> Unit,
+    onOpenInsert: () -> Unit,
+    onStopVoice: () -> Unit,
+    onCancelVoice: () -> Unit,
+    onRemoveBlock: (BlockItem) -> Unit,
+    onPlayAudio: (BlockItem) -> Unit,
     onEditorMode: (EditorMode) -> Unit,
     onInkTool: (InkTool) -> Unit,
     onInkColor: (Int) -> Unit,
@@ -319,6 +375,9 @@ private fun NoteEditor(
     val context = LocalContext.current
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var playerIndex by remember { mutableStateOf<Int?>(null) }
+    var blockPhoto by remember { mutableStateOf<BlockItem?>(null) }
+    var blockVideo by remember { mutableStateOf<Pair<BlockItem, java.io.File>?>(null) }
+    val playingId by AudioPlayer.playingId.collectAsStateWithLifecycle()
 
     // 잠긴 메모는 내용을 가리고, 목록에서 암호를 넣어야 볼 수 있게 합니다.
     if (!state.currentReadable) {
@@ -336,6 +395,24 @@ private fun NoteEditor(
             }
         } else {
             viewerIndex = index
+        }
+    }
+
+    fun openBlock(item: BlockItem) {
+        when {
+            item.isAudio -> onPlayAudio(item)
+            item.isPhoto -> blockPhoto = item
+            item.isVideo -> {
+                val file = BlockStore.fileOf(context, item)
+                if (file == null) {
+                    Toast.makeText(context, "이 폰에 동영상 파일이 없습니다.", Toast.LENGTH_SHORT).show()
+                } else {
+                    blockVideo = item to file
+                }
+            }
+            else -> if (!BlockStore.open(context, item)) {
+                Toast.makeText(context, "이 파일을 열 수 있는 앱이 없습니다.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -415,21 +492,37 @@ private fun NoteEditor(
         }
 
         if (state.editorMode == EditorMode.TEXT) {
-            TextField(
-                value = state.content,
-                onValueChange = onContentChange,
+            // 본문: 글자 칸과 음성·사진·동영상·첨부 카드를 넣은 자리에 그립니다.
+            InlineBodyEditor(
+                content = state.content,
+                blocks = state.blocks,
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                textStyle = MaterialTheme.typography.bodyLarge,
-                placeholder = {
-                    Text(
-                        "내용을 입력하세요",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                    )
+                playingId = playingId,
+                onBodyChange = onBodyChange,
+                onCursorChange = onBodyCursor,
+                onLongPress = onOpenInsert,
+                onPlayAudio = onPlayAudio,
+                onOpenBlock = { item -> openBlock(item) },
+                onDeleteBlock = onRemoveBlock,
+                onShareBlock = { item ->
+                    if (!BlockStore.share(context, item)) {
+                        Toast.makeText(context, "공유할 수 있는 앱을 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
+                    }
                 },
-                colors = memoFieldColors(),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
             )
+            if (state.recording) {
+                RecordingBar(
+                    startedAt = state.recordingStartedAt,
+                    onStop = onStopVoice,
+                    onCancel = onCancelVoice,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                InsertButton(onClick = onOpenInsert)
+            }
         } else {
             Box(
                 Modifier
@@ -505,6 +598,25 @@ private fun NoteEditor(
                     VideoPlayerDialog(item = item, file = file, onDismiss = { playerIndex = null })
                 }
             }
+        }
+        // 본문에 넣은 사진·동영상 크게 보기(재생)
+        blockPhoto?.let { item ->
+            PhotoViewerDialog(
+                item = MediaItem(MediaType.PHOTO, base64 = item.base64),
+                onDismiss = { blockPhoto = null },
+            )
+        }
+        blockVideo?.let { (item, file) ->
+            VideoPlayerDialog(
+                item = MediaItem(
+                    type = MediaType.VIDEO,
+                    base64 = item.base64,
+                    file = item.file,
+                    durationMs = item.durationMs,
+                ),
+                file = file,
+                onDismiss = { blockVideo = null },
+            )
         }
     }
 }

@@ -122,7 +122,7 @@ class NotesJsonTest {
     }
 
     @Test
-    fun `저장 형식 버전이 3 이다`() {
-        assertEquals(3, NotesJson.VERSION)
+    fun `저장 형식 버전이 4 이다`() {
+        assertEquals(4, NotesJson.VERSION)
     }
 }

@@ -9,10 +9,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 안드로이드 13+ 에서 다운로드 진행률을 알림바에 보여 주려면 필요합니다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- 안드로이드 9 이하에서 새 버전 APK 를 다운로드 폴더에 받을 때만 필요합니다. -->
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
+    <!-- 본문에 넣을 음성 메모를 녹음합니다(누를 때 사용자에게 허용을 묻습니다). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 앱이 미리 받아 둔 새 버전 APK 의 설치 화면을 바로 여는 데 필요합니다.
+         (폰 설정에서 '이 출처의 앱 설치'를 한 번 허용해야 설치됩니다) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!--
       지니 앱끼리 온디바이스 Gemma 4 모델을 나눠 쓰기 위한 권한.
@@ -56,8 +57,10 @@
             android:permission="com.ryujini.permission.JINI_MODEL_SHARE" />
 
         <!--
-          메모에 붙인 사진·동영상을 다른 앱(공유·클립보드)에 안전한 주소로 넘겨 줍니다.
-          앱 안 폴더(filesDir/media, cacheDir/shared)만 열어 줍니다(res/xml/file_paths.xml).
+          메모에 붙인 사진·동영상·음성·첨부파일과 미리 받아 둔 새 버전 APK 를 다른 앱
+          (공유·클립보드·설치 화면)에 안전한 주소로 넘겨 줍니다.
+          앱 안 폴더(filesDir/media, filesDir/attachments, cacheDir/shared, cacheDir/updates)만
+          열어 줍니다(res/xml/file_paths.xml).
         -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -85,6 +88,12 @@
         <!-- 온디바이스 모델 다운로드: 화면이 꺼져도 진행되도록 포그라운드(dataSync)로 돕니다. -->
         <service
             android:name=".update.ModelDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 새 버전 확인·미리 받기: 앱이 시작될 때 조용히 돌며 APK 를 받아 둡니다. -->
+        <service
+            android:name=".update.UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

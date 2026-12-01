@@ -1,9 +1,9 @@
-# 지니메모 (JiniMemo) v1.1.1
+# 지니메모 (JiniMemo) v1.1.6
 
 안드로이드 네이티브 메모 앱. 글도 손글씨도 사진도 한 메모에 담고, 폰에 먼저 저장한 뒤 Google 계정으로 로그인하면 **내 Google 드라이브의 앱 전용 폴더(`appDataFolder`)** 에 자동으로 동기화됩니다.
 
 - 패키지: `com.jinisoft.jinimemo`
-- 버전: **1.1.1** (`versionCode 3`)
+- 버전: **1.1.6** (`versionCode 8`)
 - 기술: Kotlin · Jetpack Compose · Material 3 · SQLite(로컬) · Google Drive REST v3 · Firebase Authentication(로그인 확인용)
 - 최소 지원: Android 8.0 (API 26)
 - APK: 약 50MB (arm64-v8a, armeabi-v7a). 온디바이스 AI 모델은 앱에 넣지 않고 필요할 때 따로 내려받습니다.
@@ -53,13 +53,24 @@
 
 **테마** — **기본**(밝은 화면), **다크**, **종이**(따뜻한 크림색 바탕 + 옅은 공책 줄). 고르면 앱 전체에 바로 적용되고 다음 실행에도 유지됩니다.
 
-### 8. 설정: 최신 버전 확인
-- `api.github.com/repos/ryujini/jini-memo/releases/latest` 를 읽어 지금 버전(`BuildConfig.VERSION_NAME`)과 비교합니다.
-- 최신이면 "지금이 최신 버전입니다", 새 버전이면 버전과 함께 **업데이트 받기**(Android `DownloadManager` 로 APK 다운로드, 완료 알림을 누르면 설치 화면)와 **릴리스 페이지** 단추를 보여 줍니다. 앱이 직접 설치하지 않아 설치 권한이 필요 없습니다.
+### 8. 설정: 최신 버전 확인 · 자동 미리 받기 (v1.1.6)
+- 앱을 열 때마다 `api.github.com/repos/ryujini/jini-memo/releases/latest` 를 **조용히** 확인합니다. 새 버전이 있으면 사용자가 아무것도 누르지 않아도 **포그라운드 서비스(dataSync)** 가 APK 를 앱 전용 폴더(`cacheDir/updates`)로 미리 받아 둡니다(`DownloadManager` 를 쓰지 않습니다).
+- 다 받으면 앱 안에 **"새 버전(vX.Y.Z)이 준비됐어요. 지금 바로 업데이트할까요?"** 창이 뜹니다. **업데이트**를 누르면 기다림 없이 바로 안드로이드 설치 화면이 열리고, **나중에**를 누르면 그 버전은 다시 묻지 않습니다(더 새 버전이 나오면 다시 물어봅니다).
+- 앱이 뒤에 있을 때 다 받으면 알림바에 "지니메모 vX.Y.Z 준비됨" 알림이 뜨고, 그 알림을 누르면 `내 파일` 앱을 거치지 않고 바로 설치 화면이 열립니다(`FileProvider` + `PendingIntent.getActivity`).
+- 폰 설정에서 이 앱의 **'알 수 없는 앱 설치'** 를 한 번 허용해야 설치됩니다. 허용되어 있지 않으면 앱이 그 설정 화면을 열어 줍니다.
+- 설정 › 최신 버전에서 진행률·준비된 버전을 보고 **업데이트 설치**·**최신 버전 확인**·**릴리스 페이지**를 쓸 수 있습니다.
+
+### 9. 본문 꾹 눌러 음성·사진·동영상·파일을 그 자리에 넣기 (v1.1.6)
+- 메모를 쓰다가 **본문을 꾹 누르면**(또는 아래 `＋ 삽입`) 깔끔한 삽입 메뉴가 뜹니다. 커서가 있던 자리에 넣습니다.
+  1. **🎤 음성 메모 추가** — 바로 녹음(`MediaRecorder`, `RECORD_AUDIO`)해서 그 자리에 넣고, 카드의 ▶ 단추로 **그 자리에서 바로 재생·멈춤**, 🗑 로 삭제.
+  2. **🖼️ 사진 / 비디오 추가** — 여러 개를 한 번에 골라 넣은 자리에 차례로 삽입. 사진은 눌러 크게 보기, 동영상은 눌러 재생.
+  3. **📎 첨부파일 추가** — 문서·파일을 앱 안 폴더로 복사해 넣고, 눌러서 열기·공유.
+- 첨부는 **본문 글자 위치(`position`)** 와 함께 `blocks` 칸에 저장됩니다. 본문을 고치면 위치가 함께 움직이고, 드라이브 JSON 에도 실려 다른 폰에서 같은 자리에 돌아옵니다. 예전(v1.1.5 이하) 메모는 그대로 열립니다.
+- 본문 위 사진 줄(예전 방식)도 그대로 남아 있습니다.
 
 ## 저장과 동기화 방식
 
-- 로그인하지 않으면 메모는 **폰 내부 SQLite(`jinimemo.db`)** 에만 저장됩니다. (v1.1.0에서 손글씨·사진·잠금 칸이 늘어 DB 버전 1 → 2, 기존 메모는 그대로 두고 칸만 추가)
+- 로그인하지 않으면 메모는 **폰 내부 SQLite(`jinimemo.db`)** 에만 저장됩니다. (v1.1.0에서 손글씨·사진·잠금 칸이 늘어 DB 버전 1 → 2, v1.1.3에서 사진 여러 장·동영상 2 → 3, v1.1.6에서 본문 안 첨부 3 → 4 — 기존 메모는 그대로 두고 칸만 추가)
 - 로그인하면 드라이브의 앱 전용 폴더에 `jinimemo_notes.json` 파일 하나로 저장합니다.
   - 이 폴더는 지니메모만 볼 수 있고, 사용자의 다른 드라이브 파일은 건드리지 않습니다.
   - **개발자 서버에는 메모가 저장되지 않습니다.** Firebase Authentication 은 로그인한 계정을 확인하는 데만 쓰입니다.
@@ -71,8 +82,9 @@
 
 ## 권한
 
-- `INTERNET`, `ACCESS_NETWORK_STATE`
-- `WRITE_EXTERNAL_STORAGE` (Android 9 이하에서만, 새 버전 APK 를 다운로드 폴더에 받을 때)
+- `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`
+- `RECORD_AUDIO` (본문에 넣을 음성 메모를 녹음할 때, 누를 때 허용을 묻습니다)
+- `REQUEST_INSTALL_PACKAGES` (미리 받아 둔 새 버전의 설치 화면을 바로 열 때. 폰 설정에서 '알 수 없는 앱 설치' 허용 필요)
 - Google 로그인: `openid`, `email`
 - 드라이브: `https://www.googleapis.com/auth/drive.appdata` (앱이 만든 파일만 접근)
 - 사진은 안드로이드 기본 사진 선택기로 골라 저장소 전체 권한이 필요 없습니다.
@@ -82,7 +94,7 @@
 ```sh
 export ANDROID_HOME=/path/to/android-sdk
 gradle assembleRelease      # 또는 ./gradlew assembleRelease
-gradle testDebugUnitTest    # 단위 테스트 65개
+gradle testDebugUnitTest    # 단위·Robolectric 테스트
 ```
 
 릴리스 서명은 환경변수로 키스토어를 넘깁니다.

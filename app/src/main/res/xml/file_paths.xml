@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 다른 앱과 사진·동영상을 나눌 때 FileProvider 로 열어 줄 폴더 -->
+<!-- 다른 앱과 사진·동영상·음성·첨부파일, 미리 받아 둔 새 버전 APK 를 나눌 때 FileProvider 로 열어 줄 폴더 -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path
         name="media"
         path="media/" />
+    <files-path
+        name="attachments"
+        path="attachments/" />
     <cache-path
         name="shared"
         path="shared/" />
+    <!-- 새 버전 APK: cacheDir/updates/*.apk -->
+    <cache-path
+        name="updates"
+        path="updates/" />
 </paths>
