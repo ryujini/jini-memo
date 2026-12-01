@@ -167,6 +167,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 reload(keepSelection = false)
                 _state.update { it.copy(message = "메모를 삭제했습니다.") }
                 sync.publish()
+                // 삭제 뒤에도 바로 이어 쓸 수 있게 빈 새 메모를 열어 둡니다.
+                if (_state.value.selectedId == null) newNote()
             }
         } else {
             reload(keepSelection = false)

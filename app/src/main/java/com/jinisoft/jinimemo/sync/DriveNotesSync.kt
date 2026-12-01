@@ -1,5 +1,6 @@
 package com.jinisoft.jinimemo.sync
 
+import com.jinisoft.jinimemo.auth.DriveConsentRequired
 import com.jinisoft.jinimemo.data.NoteSync
 import com.jinisoft.jinimemo.data.NotesJson
 import com.jinisoft.jinimemo.data.NotesLocalStore
@@ -48,10 +49,10 @@ class DriveNotesSync(
             onState(SyncState.SYNCING, null)
             try {
                 merge(force = true)
-            } catch (e: DriveConsentRequiredMarker) {
-                onState(SyncState.ERROR, "드라이브 접근 권한이 필요합니다. 설정에서 다시 연결해 주세요.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                onState(SyncState.ERROR, e.message)
+                onState(SyncState.ERROR, driveMessage(e))
             }
             while (isActive) {
                 delay(POLL_INTERVAL_MS)
@@ -60,7 +61,7 @@ class DriveNotesSync(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    onState(SyncState.ERROR, e.message)
+                    onState(SyncState.ERROR, driveMessage(e))
                 }
             }
         }
@@ -86,7 +87,7 @@ class DriveNotesSync(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onState(SyncState.ERROR, e.message)
+                onState(SyncState.ERROR, driveMessage(e))
             }
         }
     }
@@ -99,7 +100,7 @@ class DriveNotesSync(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onState(SyncState.ERROR, e.message)
+                onState(SyncState.ERROR, driveMessage(e))
             }
         }
     }
@@ -151,11 +152,15 @@ class DriveNotesSync(
         onState(SyncState.SYNCED, null)
     }
 
+    /** 권한 문제는 사용자가 설정에서 고칠 수 있게 안내합니다. */
+    private fun driveMessage(e: Throwable): String = when {
+        e is DriveConsentRequired -> "드라이브 접근 권한이 필요합니다. 설정에서 '드라이브 다시 연결'을 눌러 주세요."
+        e is DriveException && e.code == 403 -> "드라이브 권한이 없습니다. 설정에서 '드라이브 다시 연결'을 눌러 주세요."
+        else -> e.message ?: "동기화 중 문제가 생겼습니다."
+    }
+
     private companion object {
         const val UPLOAD_DELAY_MS = 900L
         const val POLL_INTERVAL_MS = 20_000L
     }
 }
-
-/** 동기화 엔진 안에서 권한 문제를 구분하기 위한 표시. */
-private class DriveConsentRequiredMarker : Exception()
