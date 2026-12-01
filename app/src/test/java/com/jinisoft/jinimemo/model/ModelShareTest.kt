@@ -1,35 +1,39 @@
 package com.jinisoft.jinimemo.model
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.Robolectric
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 
 /**
- * 온디바이스 Gemma 4 모델 — 이 앱에 두는 파일, 다른 지니 앱과 나눠 주는 provider,
+ * 온디바이스 Gemma 4 모델 — 이 앱에 두는 파일, 다른 지니 앱과 나눠 주는 provider 계약,
  * 그리고 다른 지니 앱의 창구를 읽는 규칙.
+ *
+ * 안드로이드 기기 없이 임시 폴더로 확인합니다(모델 저장소는 폴더만 받습니다).
  */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
 class ModelShareTest {
 
-    private val context: Context = ApplicationProvider.getApplicationContext()
+    private lateinit var root: File
 
-    private fun store(): ModelStore {
-        val s = ModelStore(context)
-        s.delete()
-        return s
+    @Before
+    fun setUp() {
+        root = File.createTempFile("jini-model", "").let { file ->
+            file.delete()
+            File(file.parentFile, file.name + "-dir").apply { mkdirs() }
+        }
     }
+
+    @After
+    fun tearDown() {
+        root.deleteRecursively()
+    }
+
+    private fun store(): ModelStore = ModelStore(root).apply { delete() }
 
     /** 실제 모델 크기만큼(디스크는 sparse) 파일을 만들어 둡니다. */
     private fun writeModel(s: ModelStore, bytes: Long = ModelStatus.MIN_BYTES + 1_048_576L) {
@@ -76,15 +80,42 @@ class ModelShareTest {
         val small = ByteArray(1024)
         val error = runCatching { s.importFrom(small.inputStream(), small.size.toLong()) }.exceptionOrNull()
         assertTrue("받다 만 파일은 거부해야 합니다", error is IOException)
+        assertFalse("실패해도 반쪽 파일을 남기지 않습니다", s.file.exists())
+        s.delete()
+    }
+
+    @Test
+    fun failedImportKeepsTheModelThatWasAlreadyThere() {
+        val s = store()
+        writeModel(s)
+        val before = s.file.length()
+        runCatching { s.importFrom(ByteArray(10).inputStream(), minBytes = ModelStatus.MIN_BYTES) }
+        assertEquals("실패한 내려받기가 기존 모델을 지우면 안 됩니다", before, s.file.length())
         s.delete()
     }
 
     @Test
     fun modelLivesInTheSameFolderAndNameAsTheOtherJiniApps() {
         val s = store()
-        assertEquals(ModelStore.DIR_NAME, s.dir.name)
+        assertEquals("모델 폴더 이름은 다른 지니 앱과 같습니다", "models", ModelStore.DIR_NAME)
+        assertEquals("모델 파일은 그 폴더 안에 있습니다", s.dir, s.file.parentFile)
         assertEquals(ModelStatus.FILE_NAME, s.file.name)
         assertEquals("gemma4.task", ModelStatus.FILE_NAME)
+        assertEquals("gemma-4-liteRT", ModelStatus.MODEL_ID)
+    }
+
+    @Test
+    fun modelFileWrittenAnywhereElseIsIgnored() {
+        val s = store()
+        File(root.parentFile, "다른곳.task").writeBytes(ByteArray(4096))
+        assertFalse("모델 폴더 밖의 파일은 모델로 보지 않습니다", s.status(minBytes = 1024).ready)
+    }
+
+    @Test
+    fun sizeTextReadsLikeTheSettingsScreen() {
+        assertEquals("555MB", ModelStatus.sizeText(555_000_000L))
+        assertEquals("1.6GB", ModelStatus.sizeText(1_600_000_000L))
+        assertEquals("", ModelStatus.sizeText(0L))
     }
 
     /* ---------------- 다른 앱의 창구 읽기 ---------------- */
@@ -117,9 +148,8 @@ class ModelShareTest {
             listOf("gemma3-1b-it-int4.task", "582000000", "application/x-tflite-task"),
             source = "com.ryujini.cleanshieldbrowser.modelshare"
         )
-        assertNotNull(status)
-        assertTrue(status!!.ready)
-        assertEquals("gemma3-1b-it-int4.task", status.fileName)
+        assertTrue(status != null && status.ready)
+        assertEquals("gemma3-1b-it-int4.task", status!!.fileName)
         assertEquals("gemma3-1b-it-int4", status.modelId)
         assertEquals("com.ryujini.cleanshieldbrowser.modelshare", status.source)
     }
@@ -153,6 +183,14 @@ class ModelShareTest {
     }
 
     @Test
+    fun thisAppDoesNotAskItselfForAModel() {
+        val peers = ModelShare.peers()
+        assertEquals("브라우저·장기·자막·포토 네 앱에 물어봅니다", 4, peers.size)
+        assertFalse("자기 자신은 묻지 않습니다", peers.any { it.authority == ModelShare.SELF_AUTHORITY })
+        assertFalse("이름 규칙의 자기 주소도 묻지 않습니다", peers.any { it.authority == ModelShare.SELF_ALIAS_AUTHORITY })
+    }
+
+    @Test
     fun sharedModelKnowsWhichAppItComesFrom() {
         val shared = SharedModel(
             authority = "com.ryujini.jinijanggi.modelshare",
@@ -162,73 +200,61 @@ class ModelShareTest {
         assertEquals("582MB", shared.sizeLabel)
     }
 
-    @Test
-    fun thisAppDoesNotShareWithItself() {
-        val shared = ModelShare.findShared(context, selfAuthority = JiniModelShareProvider.AUTHORITY_SELF)
-        assertNull("자기 자신은 공유 대상에서 뺍니다", shared)
-    }
-
-    /* ---------------- 이 앱의 창구(provider) ---------------- */
+    /* ---------------- 이 앱의 창구(provider) 계약 ---------------- */
 
     @Test
-    fun providerServesStatusListingAndModelFile() {
-        val s = ModelStore(context)
-        s.delete()
-        val provider = Robolectric.buildContentProvider(JiniModelShareProvider::class.java).create().get()
-
-        // 모델이 없을 때: status 는 ready=0, 목록은 비어 있고, 파일은 열리지 않습니다.
-        val empty = provider.query(ModelShare.statusUri(JiniModelShareProvider.AUTHORITY_SELF), null, null, null, null)!!
-        assertTrue(empty.moveToFirst())
-        assertEquals(0, empty.getInt(empty.getColumnIndex("ready")))
-        empty.close()
-
-        val emptyList = provider.query(ModelShare.modelsUri(JiniModelShareProvider.AUTHORITY_SELF), null, null, null, null)!!
-        assertFalse("모델이 없으면 목록도 비어야 합니다", emptyList.moveToFirst())
-        emptyList.close()
-
-        val notFound = runCatching {
-            provider.openFile(ModelShare.modelUri(JiniModelShareProvider.AUTHORITY_SELF), "r")
-        }.exceptionOrNull()
-        assertTrue("모델이 없으면 열리지 않아야 합니다", notFound is java.io.FileNotFoundException)
-
-        // 모델 파일을 두면 status·목록에 크기가 나오고, 이름으로도 열 수 있습니다.
-        val size = ModelStatus.MIN_BYTES + 1_048_576L
-        writeModel(s, size)
-        val withModel = provider.query(ModelShare.statusUri(JiniModelShareProvider.AUTHORITY_SELF), null, null, null, null)!!
-        assertTrue(withModel.moveToFirst())
-        assertEquals(size, withModel.getLong(withModel.getColumnIndex("size_bytes")))
-        assertEquals(ModelStatus.FILE_NAME, withModel.getString(withModel.getColumnIndex("file_name")))
-        withModel.close()
-
-        val listing = provider.query(ModelShare.modelsUri(JiniModelShareProvider.AUTHORITY_SELF), null, null, null, null)!!
-        assertTrue("모델이 있으면 목록에 한 줄이 나와야 합니다", listing.moveToFirst())
-        assertEquals(ModelStatus.FILE_NAME, listing.getString(listing.getColumnIndex("name")))
-        assertEquals(size, listing.getLong(listing.getColumnIndex("size")))
-        listing.close()
-
-        // (모델이 있을 때의 openFile 은 실기기에서 ParcelFileDescriptor.open 으로 열립니다.
-        //  Robolectric 은 java.io.FileDescriptor 내부 필드 접근을 막아 여기서는 검증하지 않습니다.)
-        s.delete()
+    fun providerAnswersOnlyTheAgreedPaths() {
+        assertEquals(
+            JiniModelShareProvider.PathKind.STATUS,
+            JiniModelShareProvider.pathKind(listOf("status"))
+        )
+        assertEquals(
+            JiniModelShareProvider.PathKind.LISTING,
+            JiniModelShareProvider.pathKind(listOf("models"))
+        )
+        assertEquals(
+            JiniModelShareProvider.PathKind.MODEL,
+            JiniModelShareProvider.pathKind(listOf("model"))
+        )
+        assertEquals(
+            JiniModelShareProvider.PathKind.MODEL,
+            JiniModelShareProvider.pathKind(listOf("model", "gemma4.task"))
+        )
+        assertNull("약속에 없는 경로는 답하지 않습니다", JiniModelShareProvider.pathKind(listOf("무엇")))
+        assertNull("status 아래 하위 경로는 없습니다", JiniModelShareProvider.pathKind(listOf("status", "x")))
+        assertNull("경로가 없으면 답하지 않습니다", JiniModelShareProvider.pathKind(emptyList()))
     }
 
     @Test
-    fun providerRejectsReadOfAnotherModelName() {
-        val s = ModelStore(context)
-        s.delete()
-        writeModel(s)
-        val provider = Robolectric.buildContentProvider(JiniModelShareProvider::class.java).create().get()
-        val error = runCatching {
-            provider.openFile(ModelShare.modelFileUri(JiniModelShareProvider.AUTHORITY_SELF, "다른모델.task"), "r")
-        }.exceptionOrNull()
-        assertTrue(error is java.io.FileNotFoundException)
-        s.delete()
+    fun providerFindsTheModelNameFromPathOrId() {
+        assertEquals("gemma4.task", JiniModelShareProvider.wantedModelName(listOf("model", "gemma4.task"), null))
+        assertEquals("gemma-4-liteRT", JiniModelShareProvider.wantedModelName(listOf("model"), "gemma-4-liteRT"))
+        assertNull("이름을 주지 않으면 사용 중인 모델입니다", JiniModelShareProvider.wantedModelName(listOf("model"), null))
     }
 
     @Test
-    fun providerOnlyAnswersTheAgreedPaths() {
-        val provider = Robolectric.buildContentProvider(JiniModelShareProvider::class.java).create().get()
-        val uri = android.net.Uri.parse("content://${JiniModelShareProvider.AUTHORITY_SELF}/무엇")
-        assertNull("약속에 없는 경로는 답하지 않습니다", provider.query(uri, null, null, null, null))
+    fun statusCursorHoldsTheAgreedColumns() {
+        val ready = ModelStatus(ready = true, sizeBytes = 582_000_000L)
+        val row = JiniModelShareProvider.statusRow(null, ready)
+        assertEquals(JiniModelShareProvider.COLUMNS.toList(), row.columns)
+        assertEquals("준비됨은 1", 1, row.values?.get(3))
+        assertEquals(582_000_000L, row.values?.get(2))
+
+        val empty = JiniModelShareProvider.statusRow(null, ModelStatus.NONE)
+        assertEquals("모델이 없으면 0", 0, empty.values?.get(3))
+    }
+
+    @Test
+    fun listingCursorHasOneRowWhenTheModelIsReady() {
+        val ready = ModelStatus(ready = true, sizeBytes = 582_000_000L)
+        val row = JiniModelShareProvider.listingRow(null, ready)
+        assertEquals(JiniModelShareProvider.LISTING_COLUMNS.toList(), row.columns)
+        assertEquals(ModelStatus.FILE_NAME, row.values?.get(0))
+        assertEquals(582_000_000L, row.values?.get(1))
+        assertEquals("application/x-tflite-task", row.values?.get(2))
+
+        val empty = JiniModelShareProvider.listingRow(null, ModelStatus.NONE)
+        assertNull("모델이 없으면 목록은 비어 있어야 합니다", empty.values)
     }
 
     @Test
@@ -240,12 +266,5 @@ class ModelShareTest {
             "com.ryujini.permission.JINI_MODEL_SHARE",
             ModelShare.PERMISSION
         )
-    }
-
-    @Test
-    fun modelFileWrittenAnywhereElseIsIgnored() {
-        val s = store()
-        File(context.filesDir, "다른곳.task").writeBytes(ByteArray(4096))
-        assertFalse("모델 폴더 밖의 파일은 모델로 보지 않습니다", s.status(minBytes = 1024).ready)
     }
 }

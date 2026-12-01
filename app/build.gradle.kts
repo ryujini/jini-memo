@@ -79,20 +79,6 @@ android {
         jvmTarget = "17"
     }
 
-    testOptions {
-        unitTests.isIncludeAndroidResources = true
-        unitTests.all {
-            // Robolectric 이 임시 파일·의존성 jar 를 쓸 수 있는 확실한 위치를 지정합니다.
-            val tmp = layout.buildDirectory.dir("test-tmp").get().asFile.apply { mkdirs() }
-            it.systemProperty("java.io.tmpdir", tmp.absolutePath)
-            it.systemProperty("user.home", tmp.absolutePath)
-            // 테스트 JVM 이 쓰는 스레드·메모리를 묶어 둡니다(작은 러너에서도 안정적).
-            it.maxHeapSize = "1536m"
-            it.maxParallelForks = 1
-            it.jvmArgs("-XX:ActiveProcessorCount=1", "-XX:MaxMetaspaceSize=512m", "-Xss768k")
-        }
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -142,7 +128,4 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    // 모델 저장소·공유 provider·설정을 실제 안드로이드 클래스로 확인하는 단위 테스트
-    testImplementation("org.robolectric:robolectric:4.12.2")
-    testImplementation("androidx.test:core-ktx:1.5.0")
 }

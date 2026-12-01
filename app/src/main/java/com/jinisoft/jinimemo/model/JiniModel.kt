@@ -72,10 +72,16 @@ data class SharedModel(
     val sizeLabel: String get() = status.sizeLabel
 }
 
-/** 모델 파일 한 벌을 이 앱 저장소에 두고 관리합니다. */
-class ModelStore(private val context: Context) {
+/**
+ * 모델 파일 한 벌을 이 앱 저장소에 두고 관리합니다.
+ *
+ * 폴더(File)만 받는 생성자를 두어, 안드로이드 없이(단위 테스트에서 임시 폴더로) 그대로 확인합니다.
+ */
+class ModelStore(private val root: File) {
 
-    val dir: File get() = File(context.filesDir, DIR_NAME)
+    constructor(context: Context) : this(File(context.filesDir, DIR_NAME))
+
+    val dir: File get() = root
     val file: File get() = File(dir, ModelStatus.FILE_NAME)
     private val partial: File get() = File(dir, ModelStatus.FILE_NAME + ".part")
 
@@ -232,10 +238,13 @@ object ModelShare {
         return if (fileName.isBlank()) base else base.buildUpon().appendPath(fileName).build()
     }
 
+    /** 이 앱을 뺀, 물어볼 다른 지니 앱들(먼저 찾아볼 순서). */
+    fun peers(selfAuthority: String? = SELF_AUTHORITY): List<ShareApp> =
+        SHARE_APPS.filterNot { isSelf(it.authority) || it.authority == selfAuthority }
+
     /** 다른 앱이 나눠 줄 모델이 있는지 찾습니다. (이 앱 자신은 뺍니다.) */
     fun findShared(context: Context, selfAuthority: String? = SELF_AUTHORITY): SharedModel? {
-        for (app in SHARE_APPS) {
-            if (isSelf(app.authority) || app.authority == selfAuthority) continue
+        for (app in peers(selfAuthority)) {
             val status = queryStatus(context, app.authority) ?: queryListing(context, app.authority)
             if (status != null && status.ready) return SharedModel(app.authority, status)
         }
