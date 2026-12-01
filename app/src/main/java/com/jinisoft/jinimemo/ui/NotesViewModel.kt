@@ -40,7 +40,6 @@ import com.jinisoft.jinimemo.sync.SyncState
 import com.jinisoft.jinimemo.tts.NoteTts
 import com.jinisoft.jinimemo.update.ModelDownloadBus
 import com.jinisoft.jinimemo.update.ModelDownloadService
-import com.jinisoft.jinimemo.update.ModelDownloader
 import com.jinisoft.jinimemo.update.UpdateChecker
 import com.jinisoft.jinimemo.widget.MemoWidgetProvider
 import kotlinx.coroutines.Dispatchers
@@ -140,13 +139,11 @@ data class NotesUiState(
     val aiModel: AiModel = AiModel.BASIC,
     val theme: ThemeMode = ThemeMode.LIGHT,
     val geminiKeySet: Boolean = false,
-    val onDeviceModelPath: String = "",
-    val onDeviceBytes: Long = 0L,
     val downloadingModel: Boolean = false,
     val modelProgress: String? = null,
     /** 진행률 막대에 쓸 값(0~1). 전체 크기를 모르면 null. */
     val modelPercent: Float? = null,
-    /** 폰에 있는 공유 Gemma 4 모델 상태(다른 지니 앱과 나눠 쓰는 모델). */
+    /** 폰에 있는 온디바이스 모델(Qwen2.5-1.5B, 다른 지니 앱과 나눠 쓰는 모델) 상태. */
     val modelStatus: ModelStatus = ModelStatus.NONE,
     /** 다른 지니 앱이 나눠 줄 모델(있으면). */
     val sharedModel: SharedModel? = null,
@@ -198,8 +195,8 @@ data class NotesUiState(
 
     val hasHandwriting: Boolean get() = strokes.isNotEmpty()
 
-    /** 공유 Gemma 4 모델을 지금 쓸 수 있는지. */
-    val gemmaReady: Boolean get() = modelStatus.ready
+    /** 온디바이스 모델(Qwen2.5-1.5B)을 지금 쓸 수 있는지. */
+    val onDeviceReady: Boolean get() = modelStatus.ready
 
     val syncLabel: String
         get() = when {
@@ -231,7 +228,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = NotesLocalStore(app)
     private val settingsStore = SettingsStore(app)
-    /** 다른 지니 앱과 나눠 쓰는 Gemma 4 모델 파일. */
+    /** 다른 지니 앱과 나눠 쓰는 온디바이스 모델(Qwen2.5-1.5B) 파일. */
     private val modelStore = ModelStore(app)
     private val googleAuth = GoogleAuth(app)
     private val _state = MutableStateFlow(NotesUiState())
@@ -269,26 +266,20 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         settings = settingsStore.load()
-        // v1.1.1 까지는 '온디바이스'가 이 앱에만 받는 Qwen 모델이었습니다.
-        // 그 모델을 이미 받아 둔 폰은 그대로 Qwen 으로 이어 가고(다시 받지 않게),
-        // 모델이 없는 폰만 공유 Gemma 4 로 안내합니다.
-        if (settings.aiModel == AiModel.ON_DEVICE && legacyQwenReady()) {
-            settings = settings.copy(aiModel = AiModel.ON_DEVICE_QWEN)
-            settingsStore.save(settings)
-        }
+        // v1.1.3 까지 고른 값(이 앱에만 받던 Qwen·Gemma 4)은 모두 온디바이스 Qwen 하나로 옮깁니다.
+        // 예전 폴더(ondevice/)에 모델이 남아 있으면 새 공유 자리로 옮겨 다시 1.6GB 를 받지 않게 합니다.
+        adoptLegacyModel()
         _state.update {
             it.copy(
                 theme = settings.theme,
                 aiModel = settings.aiModel,
                 geminiKeySet = settings.geminiReady,
-                onDeviceModelPath = settings.onDeviceModelPath,
-                onDeviceBytes = ModelDownloader.installedBytes(app),
                 modelStatus = modelStore.status(),
                 widgetNoteId = settings.widgetNoteId,
             )
         }
         when (settings.aiModel) {
-            // 공유 Gemma 4 를 고른 채 앱을 다시 열었으면, 폰에 모델이 없을 때 다른 지니 앱에서 바로 가져옵니다.
+            // 온디바이스 Qwen 을 고른 채 앱을 다시 열었으면, 폰에 모델이 없을 때 다른 지니 앱에서 바로 가져옵니다.
             AiModel.ON_DEVICE -> prepareOnDevice()
             else -> refreshSharedModel()
         }
@@ -342,13 +333,33 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 modelStatus = status,
-                onDeviceModelPath = settings.onDeviceModelPath,
-                onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
                 aiModel = settings.aiModel,
                 message = message,
             )
         }
         if (!status.ready) refreshSharedModel()
+    }
+
+    /**
+     * 예전 버전이 이 앱에만 받아 둔 모델(`ondevice/qwen…` 또는 설정에 적힌 경로)을
+     * 새 공유 자리(`filesDir/models/qwen2.5-1.5b-instruct-q8.task`)로 옮깁니다.
+     * 같은 폴더 안이라 이름만 바꾸면 되고, 옮기면 다른 지니 앱도 함께 씁니다.
+     */
+    private fun adoptLegacyModel() {
+        viewModelScope.launch {
+            val moved = withContext(Dispatchers.IO) {
+                val extra = settings.onDeviceModelPath
+                    .takeIf { it.isNotBlank() }
+                    ?.let { java.io.File(it) }
+                modelStore.adoptLegacy(extra)
+            }
+            if (moved) {
+                // 옮겼으면 예전 경로는 더 쓰지 않습니다.
+                settings = settings.copy(onDeviceModelPath = "")
+                settingsStore.save(settings)
+                _state.update { it.copy(modelStatus = modelStore.status()) }
+            }
+        }
     }
 
     // -- 목록 -------------------------------------------------------------
@@ -631,26 +642,32 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(busyLabel = "손글씨를 글자로 읽는 중…") }
         }
         viewModelScope.launch {
-            val useGemini = current.aiModel == AiModel.GEMINI && settings.geminiReady
-            var result = AiAnswer(null, null)
-            if (useGemini) {
-                val bitmap = withContext(Dispatchers.Default) { InkImage.render(strokes) }
-                if (bitmap == null) {
-                    result = AiAnswer(null, "손글씨 그림을 만들지 못했습니다.")
-                } else {
-                    val png = InkImage.toPng(bitmap)
-                    val answer = GeminiClient.readInk(settings.geminiKey, png)
-                    result = AiAnswer(answer.text, answer.error)
-                }
-            } else {
-                val answer = OfflineText.readHandwriting(getApplication(), strokes) { status ->
-                    if (!showDialog) {
-                        _state.update { it.copy(busyLabel = status) }
+            // 진행 표시는 무슨 일이 있어도(시간 초과·예외·취소) withBusy 의 finally 에서 지웁니다.
+            val result = _state.withBusy(if (showDialog) null else "손글씨를 글자로 읽는 중…") {
+                try {
+                    val useGemini = current.aiModel == AiModel.GEMINI && settings.geminiReady
+                    if (useGemini) {
+                        val bitmap = withContext(Dispatchers.Default) { InkImage.render(strokes) }
+                        if (bitmap == null) {
+                            AiAnswer(null, "손글씨 그림을 만들지 못했습니다.")
+                        } else {
+                            val png = InkImage.toPng(bitmap)
+                            val answer = GeminiClient.readInk(settings.geminiKey, png)
+                            AiAnswer(answer.text, answer.error)
+                        }
+                    } else {
+                        val answer = OfflineText.readHandwriting(getApplication(), strokes) { status ->
+                            // 모델을 내려받는 동안의 안내는 화면에 그대로 보여 줍니다.
+                            if (!showDialog) _state.update { it.copy(busyLabel = status) }
+                        }
+                        AiAnswer(answer.text, answer.error)
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AiAnswer(null, "손글씨를 읽지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
                 }
-                result = AiAnswer(answer.text, answer.error)
             }
-            _state.update { it.copy(busyLabel = null) }
 
             val text = result.text
             if (!text.isNullOrBlank()) {
@@ -675,7 +692,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             } else if (text.isNullOrBlank() && result.error != null) {
                 // 자동 인식 실패는 조용히 넘어갑니다(글씨를 다 쓰기 전일 수 있음).
             }
-            if (showDialog) _state.update { it.copy(busyLabel = null) }
         }
     }
 
@@ -742,21 +758,25 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 붙인 사진 속 글자를 읽어 [NotesUiState.imageText] 에 담습니다. */
     private fun readPhotoText(item: MediaItem) {
         viewModelScope.launch {
-            _state.update { it.copy(busyLabel = "사진 속 글자를 읽는 중…") }
-            val bitmap = withContext(Dispatchers.Default) { AttachmentStore.bitmapOf(item) }
-            var answer = AiAnswer(null, null)
-            if (bitmap != null) {
-                answer = if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
-                    val result = GeminiClient.readImage(settings.geminiKey, ImageStore.toPng(bitmap))
-                    AiAnswer(result.text, result.error)
-                } else {
-                    val result = OfflineText.readImage(bitmap)
-                    AiAnswer(result.text, result.error)
+            val answer = _state.withBusy("사진 속 글자를 읽는 중…") {
+                try {
+                    val bitmap = withContext(Dispatchers.Default) { AttachmentStore.bitmapOf(item) }
+                    if (bitmap == null) {
+                        AiAnswer(null, null)
+                    } else if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
+                        val result = GeminiClient.readImage(settings.geminiKey, ImageStore.toPng(bitmap))
+                        AiAnswer(result.text, result.error)
+                    } else {
+                        val result = OfflineText.readImage(bitmap)
+                        AiAnswer(result.text, result.error)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AiAnswer(null, null)
                 }
             }
-            _state.update {
-                it.copy(busyLabel = null, imageText = answer.text.orEmpty())
-            }
+            _state.update { it.copy(imageText = answer.text.orEmpty()) }
             persist()
         }
     }
@@ -945,8 +965,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val plan = AiRouting.plan(
             model = model,
             geminiKey = settings.geminiKey,
-            gemmaReady = modelStore.ready(),
-            qwenReady = legacyQwenReady(),
+            onDeviceReady = modelStore.ready(),
         )
         _state.update {
             it.copy(
@@ -1042,20 +1061,13 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.save(settings)
         _state.update { it.copy(aiModel = model) }
         when (model) {
-            // 공유 Gemma 4: 폰에 모델이 있으면 바로 쓰고, 없으면 다른 지니 앱에서 다시 받지 않고 가져옵니다.
+            // 온디바이스 Qwen: 폰에 모델이 있으면 바로 쓰고, 없으면 다른 지니 앱에서 다시 받지 않고 가져옵니다.
             AiModel.ON_DEVICE -> prepareOnDevice()
-            AiModel.ON_DEVICE_QWEN -> refreshSharedModel()
             else -> {
                 OnDeviceLlm.release()
                 refreshSharedModel()
             }
         }
-    }
-
-    /** 예전에 이 앱에만 받아 둔 Qwen 모델이 폰에 있는지. */
-    private fun legacyQwenReady(): Boolean {
-        val path = settings.onDeviceModelPath
-        return path.isNotBlank() && java.io.File(path).isFile && java.io.File(path).length() > 0
     }
 
     fun setGeminiKey(key: String) {
@@ -1064,53 +1076,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(geminiKeySet = settings.geminiReady) }
     }
 
-    /**
-     * 온디바이스 모델을 내려받습니다(기본 Qwen2.5-1.5B, 약 1.6GB).
-     * 화면이 꺼지거나 다른 앱으로 넘어가도 멈추지 않도록 포그라운드 서비스가 받습니다.
-     */
-    fun downloadOnDeviceModel() {
-        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
-        ModelDownloadService.startQwenDownload(getApplication())
-    }
-
-    /** 폰에 있는 모델 파일을 골라 씁니다. */
-    fun importOnDeviceModel(uri: Uri) {
-        viewModelScope.launch {
-            _state.update { it.copy(downloadingModel = true, modelProgress = "모델 파일을 복사하는 중…") }
-            val result = ModelDownloader.importFromUri(getApplication(), uri) { copied ->
-                _state.update { it.copy(modelProgress = "복사 ${ModelDownloader.formatSize(copied)}") }
-            }
-            if (result.file != null) {
-                settings = settings.copy(onDeviceModelPath = result.file.absolutePath)
-                settingsStore.save(settings)
-                _state.update {
-                    it.copy(
-                        downloadingModel = false,
-                        modelProgress = null,
-                        onDeviceModelPath = result.file.absolutePath,
-                        onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
-                        message = "고른 모델 파일을 준비했습니다.",
-                    )
-                }
-            } else {
-                _state.update {
-                    it.copy(downloadingModel = false, modelProgress = null, message = result.error ?: "모델 파일을 읽지 못했습니다.")
-                }
-            }
-        }
-    }
-
-    fun deleteOnDeviceModel() {
-        OnDeviceLlm.release()
-        ModelDownloader.delete(getApplication())
-        settings = settings.copy(onDeviceModelPath = "")
-        settingsStore.save(settings)
-        _state.update {
-            it.copy(onDeviceModelPath = "", onDeviceBytes = 0L, message = "온디바이스 모델을 지웠습니다.")
-        }
-    }
-
-    // -- 공유 Gemma 4 모델(다른 지니 앱과 나눠 씀) ---------------------------
+    // -- 온디바이스 모델(다른 지니 앱과 나눠 씀) -------------------------------
 
     /** 폰에 있는 공유 모델 상태를 다시 읽습니다. */
     fun refreshModelStatus() {
@@ -1129,7 +1095,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 공유 Gemma 4 를 고른 직후: 폰에 모델이 있으면 그대로 쓰고,
+     * 온디바이스 Qwen 을 고른 직후: 폰에 모델이 있으면 그대로 쓰고,
      * 없으면 다른 지니 앱이 받아 둔 모델을 다시 내려받지 않고 바로 가져옵니다.
      */
     private fun prepareOnDevice() {
@@ -1166,19 +1132,19 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 공유 Gemma 4 모델을 내려받습니다(약 555MB). 한 번 받으면 다른 지니 앱과 함께 씁니다.
-     * 화면이 꺼져도 이어 받도록 포그라운드 서비스가 받습니다.
+     * 온디바이스 모델(Qwen2.5-1.5B, 약 1.6GB)을 내려받습니다. 한 번 받으면 다른 지니 앱과 함께 씁니다.
+     * 화면이 꺼지거나 다른 앱으로 넘어가도 멈추지 않도록 포그라운드 서비스가 받습니다.
      */
-    fun downloadGemmaModel(url: String = ModelStore.DEFAULT_URL) {
+    fun downloadOnDeviceModel(url: String = ModelStore.DEFAULT_URL) {
         if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
-        ModelDownloadService.startGemmaDownload(
+        ModelDownloadService.startModelDownload(
             getApplication(),
             url.trim().ifEmpty { ModelStore.DEFAULT_URL },
         )
     }
 
-    /** 폰에 있는 모델 파일을 골라 공유 모델로 씁니다. */
-    fun importGemmaModel(uri: Uri) {
+    /** 폰에 있는 모델 파일을 골라 온디바이스 모델로 씁니다(다른 지니 앱과도 함께 씀). */
+    fun importOnDeviceModel(uri: Uri) {
         if (_state.value.downloadingModel) return
         viewModelScope.launch {
             _state.update { it.copy(downloadingModel = true, modelProgress = "모델 파일을 복사하는 중…", modelPercent = null) }
@@ -1191,13 +1157,15 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            finishGemmaWork(result, "고른 모델 파일을 준비했습니다. 이제 폰 안에서 요약합니다.")
+            finishModelWork(result, "고른 모델 파일을 준비했습니다. 이제 폰 안에서 요약합니다.")
         }
     }
 
-    fun deleteGemmaModel() {
+    fun deleteOnDeviceModel() {
         OnDeviceLlm.release()
         modelStore.delete()
+        settings = settings.copy(onDeviceModelPath = "")
+        settingsStore.save(settings)
         _state.update {
             it.copy(
                 modelStatus = modelStore.status(),
@@ -1221,7 +1189,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(modelProgress = label, modelPercent = percent) }
     }
 
-    private fun finishGemmaWork(result: Result<java.io.File>, success: String) {
+    private fun finishModelWork(result: Result<java.io.File>, success: String) {
         val status = modelStore.status()
         _state.update {
             it.copy(
@@ -1245,22 +1213,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 val result = GeminiClient.summarize(settings.geminiKey, source)
                 AiAnswer(result.text, result.error)
             }
-            AiRouting.Engine.GEMMA -> {
-                val result = OnDeviceLlm.summarize(
-                    getApplication(),
-                    modelStore.file.absolutePath,
-                    source,
-                    OnDeviceLlm.Template.GEMMA,
-                )
-                AiAnswer(result.text, result.error)
-            }
-            AiRouting.Engine.QWEN -> {
-                val result = OnDeviceLlm.summarize(
-                    getApplication(),
-                    settings.onDeviceModelPath,
-                    source,
-                    OnDeviceLlm.Template.QWEN,
-                )
+            AiRouting.Engine.ON_DEVICE -> {
+                // 예전 자리(ondevice/)에 받아 둔 모델도 currentFile() 이 찾아 줍니다.
+                val path = modelStore.currentFile()?.absolutePath.orEmpty()
+                val result = OnDeviceLlm.summarize(getApplication(), path, source)
                 AiAnswer(result.text, result.error)
             }
             AiRouting.Engine.BASIC -> AiAnswer(Summarizer.summarize(source), null)

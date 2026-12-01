@@ -18,7 +18,6 @@ import com.jinisoft.jinimemo.model.ModelShare
 import com.jinisoft.jinimemo.model.ModelStatus
 import com.jinisoft.jinimemo.model.ModelStore
 import com.jinisoft.jinimemo.model.SharedModel
-import com.jinisoft.jinimemo.settings.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 온디바이스 AI 모델(약 555MB Gemma / 1.6GB Qwen)을 화면이 꺼지거나 다른 앱으로 넘어가도
+ * 온디바이스 AI 모델(Qwen2.5-1.5B, 약 1.6GB)을 화면이 꺼지거나 다른 앱으로 넘어가도
  * 끝까지 받도록 하는 포그라운드 서비스.
  *
  * - 받는 동안 알림바에 `내려받는 중 42% (240MB / 555MB)` 와 진행 막대를 보여 줍니다.
@@ -60,8 +59,7 @@ class ModelDownloadService : Service() {
         }
 
         val title = when (action) {
-            ACTION_GEMMA_DOWNLOAD -> "온디바이스 Gemma 모델"
-            ACTION_QWEN_DOWNLOAD -> "온디바이스 Qwen 모델"
+            ACTION_MODEL_DOWNLOAD -> "온디바이스 Qwen 모델"
             ACTION_SHARED_IMPORT -> "다른 지니 앱의 모델"
             else -> "모델"
         }
@@ -89,24 +87,12 @@ class ModelDownloadService : Service() {
     /** 실제 내려받기·가져오기. 실패하면 예외를 던져 알림과 안내에 남깁니다. */
     private suspend fun work(action: String, intent: Intent) {
         when (action) {
-            ACTION_GEMMA_DOWNLOAD -> {
+            ACTION_MODEL_DOWNLOAD -> {
                 val url = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() }
                     ?: ModelStore.DEFAULT_URL
                 ModelStore(applicationContext).download(url) { done, total ->
                     publish(DownloadProgress.of("내려받는 중", done, total))
                 }
-            }
-            ACTION_QWEN_DOWNLOAD -> {
-                val url = intent.getStringExtra(EXTRA_URL)?.takeIf { it.isNotBlank() }
-                    ?: ModelDownloader.DEFAULT_MODEL_URL
-                val result = ModelDownloader.download(applicationContext, url) { done, total ->
-                    publish(DownloadProgress.of("내려받는 중", done, total))
-                }
-                val file = result.file ?: throw IllegalStateException(
-                    result.error ?: "모델을 내려받지 못했습니다."
-                )
-                // 설정에 이 모델 파일 경로를 적어 두어, 다음에 앱을 열면 바로 씁니다.
-                SettingsStore(applicationContext).setOnDeviceModelPath(file.absolutePath)
             }
             ACTION_SHARED_IMPORT -> {
                 val authority = intent.getStringExtra(EXTRA_AUTHORITY) ?: return
@@ -200,8 +186,7 @@ class ModelDownloadService : Service() {
     }
 
     companion object {
-        const val ACTION_GEMMA_DOWNLOAD = "com.jinisoft.jinimemo.action.GEMMA_DOWNLOAD"
-        const val ACTION_QWEN_DOWNLOAD = "com.jinisoft.jinimemo.action.QWEN_DOWNLOAD"
+        const val ACTION_MODEL_DOWNLOAD = "com.jinisoft.jinimemo.action.MODEL_DOWNLOAD"
         const val ACTION_SHARED_IMPORT = "com.jinisoft.jinimemo.action.SHARED_IMPORT"
 
         const val EXTRA_URL = "url"
@@ -211,18 +196,10 @@ class ModelDownloadService : Service() {
         private const val CHANNEL_ID = "model_download"
         private const val NOTIFICATION_ID = 4201
 
-        /** 공유 Gemma 4 모델을 내려받기 시작합니다. */
-        fun startGemmaDownload(context: Context, url: String = ModelStore.DEFAULT_URL) {
+        /** 온디바이스 모델(Qwen2.5-1.5B, 약 1.6GB)을 내려받기 시작합니다. */
+        fun startModelDownload(context: Context, url: String = ModelStore.DEFAULT_URL) {
             start(context, Intent(context, ModelDownloadService::class.java).apply {
-                action = ACTION_GEMMA_DOWNLOAD
-                putExtra(EXTRA_URL, url)
-            })
-        }
-
-        /** 이 앱에만 두는 Qwen 모델을 내려받기 시작합니다. */
-        fun startQwenDownload(context: Context, url: String = ModelDownloader.DEFAULT_MODEL_URL) {
-            start(context, Intent(context, ModelDownloadService::class.java).apply {
-                action = ACTION_QWEN_DOWNLOAD
+                action = ACTION_MODEL_DOWNLOAD
                 putExtra(EXTRA_URL, url)
             })
         }

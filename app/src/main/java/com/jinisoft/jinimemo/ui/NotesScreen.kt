@@ -155,12 +155,11 @@ fun NotesScreen(
                     }
                 },
                 actions = {
-                    // 본문을 읽어 줍니다(다시 누르면 멈춤).
+                    // 본문을 읽어 줍니다(다시 누르면 멈춤). 앱바의 다른 아이콘과 같은 벡터 아이콘을 씁니다.
                     IconButton(onClick = onToggleSpeak, enabled = state.selectedId != null) {
-                        Text(
-                            if (state.ttsSpeaking) "⏹" else "🔊",
-                            fontSize = 19.sp,
-                            modifier = Modifier.padding(2.dp),
+                        Icon(
+                            imageVector = if (state.ttsSpeaking) JiniIcons.Stop else JiniIcons.VolumeUp,
+                            contentDescription = if (state.ttsSpeaking) "읽어 주기 멈춤" else "본문 읽어 주기",
                         )
                     }
                     IconButton(onClick = onNewNote) {

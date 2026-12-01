@@ -11,15 +11,17 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * 온디바이스 Gemma 4 모델 하나를 이 앱 안에서 다루는 곳.
+ * 지니 앱 다섯이 함께 쓰는 온디바이스 AI 모델의 규격 (v1.1.4, 요구사항 3).
  *
- * 지니 앱들은 각자 같은 모델(수백 MB)을 내려받으면 용량이 네댓 배가 됩니다. 그래서
- *  · 처음 '온디바이스 Gemma 4'를 고른 앱이 한 번만 내려받아 `filesDir/models/` 에 두고,
- *  · 같은 릴리스 서명 키로 서명된 다른 지니 앱들은 [JiniModelShareProvider] 로 그 파일을
- *    그대로 넘겨받습니다(`content://<패키지>.modelshare/model`).
+ * 2026-12-01 사용자 결정으로 지니 앱 다섯(브라우저·장기·자막·포토·메모)의 공통 온디바이스
+ * 모델을 **Qwen2.5-1.5B Instruct(약 1.6GB)** 하나로 통일했습니다. 요약 문장이 Gemma 1B 보다
+ * 자연스럽기 때문이고, 이 앱도 예전의 `Gemma 4` 선택지를 없애고 이 모델 하나만 씁니다.
  *
- * 넘겨받은 앱은 자기 저장소에 한 벌 복사해 두고(추론 엔진이 파일 경로를 요구합니다),
- * 다시 다른 앱에 나눠 줍니다. 지니장기·지니브라우저·일영 한글자막·지니포토와 같은 규칙입니다.
+ * 모델은 앱마다 따로 받지 않고, 한 앱이 받아 두면 같은 릴리스 서명 키로 서명된 다른 지니 앱이
+ * [JiniModelShareProvider] 로 그대로 넘겨받습니다(`content://<패키지>.modelshare/model`, 폰 용량 한 벌).
+ *
+ * 파일은 `filesDir/models/qwen2.5-1.5b-instruct-q8.task` 이고, 예전 버전이 이 앱에만 받아 둔
+ * `filesDir/ondevice/qwen2.5-1.5b-instruct-q8.task` 도 그대로 알아봅니다(다시 받지 않게).
  */
 data class ModelStatus(
     val ready: Boolean,
@@ -42,16 +44,23 @@ data class ModelStatus(
 
     companion object {
         /** 모델 형식이 바뀌면 올립니다. 다르면 다시 받도록 안내합니다. */
-        const val FORMAT_VERSION = "1"
-        const val MODEL_ID = "gemma-4-liteRT"
-        const val FILE_NAME = "gemma4.task"
+        const val FORMAT_VERSION = "2"
+        const val MODEL_ID = "qwen2.5-1.5b-instruct"
+        const val FILE_NAME = "qwen2.5-1.5b-instruct-q8.task"
 
-        /** 이보다 작으면 내려받다 만 파일로 봅니다. */
-        const val MIN_BYTES = 50L * 1024 * 1024
+        /** 화면에 보여 줄 이름·크기. */
+        const val LABEL = "Qwen2.5-1.5B Instruct"
+        const val SIZE_LABEL = "약 1.6GB"
+
+        /**
+         * 이보다 작으면 내려받다 만 파일로 봅니다. 1.6GB 모델을 기준으로 잡되, 다른 지니 앱이
+         * 나눠 주는 조금 작은 모델도 쓸 수 있게 여유를 둡니다.
+         */
+        const val MIN_BYTES = 300L * 1024 * 1024
 
         val NONE = ModelStatus(ready = false)
 
-        /** 크기를 사람이 읽는 말로. (예: 555MB, 1.2GB) */
+        /** 크기를 사람이 읽는 말로. (예: 555MB, 1.6GB) */
         fun sizeText(bytes: Long): String = when {
             bytes <= 0L -> ""
             bytes >= 1_000_000_000L -> "%.1fGB".format(bytes / 1_000_000_000.0)
@@ -73,44 +82,121 @@ data class SharedModel(
 }
 
 /**
- * 모델 파일 한 벌을 이 앱 저장소에 두고 관리합니다.
+ * 모델 파일 한 벌을 이 앱 저장소(`filesDir/models`)에 두고 관리합니다.
  *
  * 폴더(File)만 받는 생성자를 두어, 안드로이드 없이(단위 테스트에서 임시 폴더로) 그대로 확인합니다.
+ * 내려받는 동안에는 `.part` 파일에 쓰고, 끝까지 받은 뒤에만 제자리로 옮기므로 받다 만 파일이
+ * "모델 있음"으로 보이지 않습니다(기존 모델도 지켜집니다).
+ *
+ * 예전에 이 앱에만 받아 두던 `filesDir/ondevice/...` 모델은 [adoptLegacy] 로 새 자리로 옮기고,
+ * 옮기지 못하더라도 [currentFile] 이 그 파일을 그대로 읽어 다시 1.6GB 를 받지 않게 합니다.
  */
-class ModelStore(private val root: File) {
+class ModelStore(
+    private val root: File,
+    /** 읽을 모델이 새 자리에 없을 때 함께 볼 예전 자리(온디바이스 Qwen 시절 폴더). */
+    private val legacy: File? = null
+) {
 
-    constructor(context: Context) : this(File(context.filesDir, DIR_NAME))
+    constructor(context: Context) : this(
+        File(context.filesDir, DIR_NAME),
+        File(File(context.filesDir, LEGACY_DIR_NAME), ModelStatus.FILE_NAME)
+    )
 
     val dir: File get() = root
+
+    /** 새 자리(다른 지니 앱과 나눠 주는 자리). */
     val file: File get() = File(dir, ModelStatus.FILE_NAME)
     private val partial: File get() = File(dir, ModelStatus.FILE_NAME + ".part")
 
+    /** 예전 자리(이 앱에만 받아 두던 `ondevice/` 폴더). */
+    val legacyDir: File? get() = legacy?.parentFile
+    val legacyFile: File? get() = legacy
+
+    /**
+     * 지금 읽을 수 있는 모델 파일. 새 자리에 없으면 예전 자리, 그것도 없으면 `ondevice/` 안의
+     * 다른 모델 파일(.task)까지 봅니다. 없으면 null.
+     */
+    fun currentFile(minBytes: Long = ModelStatus.MIN_BYTES): File? {
+        val primary = file
+        if (primary.isFile && primary.length() >= minBytes) return primary
+        return legacyCandidates().firstOrNull { it.isFile && it.length() >= minBytes }
+    }
+
     fun status(source: String = "local", minBytes: Long = ModelStatus.MIN_BYTES): ModelStatus {
-        val f = file
-        val ready = f.isFile && f.length() >= minBytes
+        val current = currentFile(minBytes)
+        // 받는 중인 파일도 크기는 보여 줍니다(화면의 "내려받는 중 240MB" 안내).
+        val anyFile = current
+            ?: (listOfNotNull(file.takeIf { it.isFile }) + legacyCandidates()).firstOrNull { it.isFile }
         return ModelStatus(
-            ready = ready,
-            sizeBytes = if (f.isFile) f.length() else 0L,
-            source = if (ready) source else ""
+            ready = current != null,
+            sizeBytes = anyFile?.length() ?: 0L,
+            source = if (current != null) source else ""
         )
     }
 
     fun ready(): Boolean = status().ready
 
+    /** 폰에서 모델을 지웁니다(설정 › 모델 지우기). 예전 자리·예전 모델(Gemma) 파일까지 함께 정리합니다. */
     fun delete() {
         runCatching { file.delete() }
         runCatching { partial.delete() }
+        // 이 폴더는 이 앱만 쓰는 자리라, 남아 있는 모델 파일(예전 gemma4.task·사용자가 고른 파일)도 지웁니다.
+        runCatching {
+            dir.listFiles()
+                ?.filter { it.isFile && (ModelShare.looksLikeModel(it.name) || it.name.endsWith(".part")) }
+                ?.forEach { it.delete() }
+        }
+        legacyCandidates().forEach { old -> runCatching { old.delete() } }
+        runCatching {
+            legacyDir?.listFiles()
+                ?.filter { it.isFile && (ModelShare.looksLikeModel(it.name) || it.name.endsWith(".part")) }
+                ?.forEach { it.delete() }
+        }
+        runCatching { partialOfLegacy().delete() }
     }
+
+    /**
+     * 예전 자리(`ondevice/qwen…` 또는 설정에 적어 둔 경로)의 모델을 새 자리로 옮깁니다.
+     * 같은 내부 저장소라 이름만 바꾸면 되고(용량 변화 없음), 옮기면 다른 지니 앱도 함께 씁니다.
+     * 옮길 것이 없거나 실패하면 false.
+     */
+    fun adoptLegacy(extra: File? = null): Boolean {
+        if (file.isFile && file.length() >= ModelStatus.MIN_BYTES) return false
+        val source = listOfNotNull(extra).plus(legacyCandidates())
+            .firstOrNull { it.isFile && it.length() >= ModelStatus.MIN_BYTES }
+            ?: return false
+        if (source == file) return false
+        dir.mkdirs()
+        runCatching { if (file.exists()) file.delete() }
+        return if (source.renameTo(file)) {
+            true
+        } else {
+            // 이름을 못 바꾸면(다른 볼륨 등) 예전 파일을 그대로 읽도록 둡니다.
+            false
+        }
+    }
+
+    /** 예전 자리에서 볼 만한 모델 파일들(큰 것부터). */
+    private fun legacyCandidates(): List<File> {
+        val single = legacy
+        val inFolder = legacyDir?.listFiles()
+            ?.filter { it.isFile && ModelShare.looksLikeModel(it.name) && !it.name.endsWith(".part") }
+            ?.sortedByDescending { it.length() }
+            .orEmpty()
+        return (listOfNotNull(single) + inFolder).distinct()
+    }
+
+    private fun partialOfLegacy(): File = File(legacyDir, ModelStatus.FILE_NAME + ".part")
 
     /** URL 에서 내려받아 모델 자리에 놓습니다. 도중에 실패하면 기존 모델은 그대로 둡니다. */
     fun download(url: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): File {
         dir.mkdirs()
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15_000
+            connectTimeout = 20_000
             readTimeout = 60_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("User-Agent", ModelStore.USER_AGENT)
         }
         try {
             val code = conn.responseCode
@@ -141,38 +227,56 @@ class ModelStore(private val root: File) {
         dir.mkdirs()
         runCatching { partial.delete() }
         var done = 0L
-        partial.outputStream().use { out ->
-            val buf = ByteArray(256 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                done += n
-                onProgress(done, total)
+        var lastReport = 0L
+        var placed = false
+        try {
+            partial.outputStream().use { out ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    // 1.6GB 를 256KB 마다 알리면 알림이 너무 자주 그려지므로 3MB 마다 알립니다.
+                    if (done - lastReport >= 3L * 1024 * 1024) {
+                        lastReport = done
+                        onProgress(done, total)
+                    }
+                }
             }
+            onProgress(done, total)
+            if (done < minBytes) {
+                throw IOException("받은 모델이 너무 작습니다(${done / 1024}KB)")
+            }
+            if (total > 0 && done < total) {
+                throw IOException(
+                    "모델을 끝까지 받지 못했습니다(${ModelStatus.sizeText(done)} / ${ModelStatus.sizeText(total)})"
+                )
+            }
+            if (file.exists()) file.delete()
+            if (!partial.renameTo(file)) throw IOException("모델 파일을 저장하지 못했습니다")
+            placed = true
+        } finally {
+            // 받다 만 파일은 남기지 않습니다(모델로 오해되지 않게).
+            if (!placed) runCatching { partial.delete() }
         }
-        if (done < minBytes) {
-            throw IOException("받은 모델이 너무 작습니다(${done / 1024}KB)")
-        }
-        if (total > 0 && done < total) {
-            throw IOException("모델을 끝까지 받지 못했습니다(${done / 1_048_576}MB / ${total / 1_048_576}MB)")
-        }
-        if (file.exists()) file.delete()
-        if (!partial.renameTo(file)) throw IOException("모델 파일을 저장하지 못했습니다")
     }
 
     companion object {
         const val DIR_NAME = "models"
 
+        /** 예전 버전(v1.1.3 이하)이 이 앱에만 받아 두던 폴더. */
+        const val LEGACY_DIR_NAME = "ondevice"
+
         /**
-         * 처음 내려받을 때 기본으로 쓰는 주소 — LiteRT 용 Gemma 3 1B int4 (555MB).
-         * 지니장기·지니브라우저·일영 한글자막·지니포토와 같은 주소·같은 파일 이름을 씁니다.
-         * 설정에서 주소를 바꾸거나, 기기에 받아 둔 모델 파일을 직접 불러올 수도 있습니다.
+         * 처음 내려받을 때 쓰는 주소 — LiteRT 용 Qwen2.5-1.5B Instruct (q8, 약 1.6GB).
+         * 지니브라우저 v2.2.3 · 지니장기 · 일영 한글자막 · 지니포토와 같은 주소·같은 파일 이름입니다.
          */
         const val DEFAULT_URL =
-            "https://huggingface.co/nikhil2024/gemma3-1b-it-litert-mirror/resolve/main/gemma3-1b-it-int4.task"
+            "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" +
+                "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
 
-        const val DEFAULT_URL_LABEL = "Gemma 4 (LiteRT, 약 555MB)"
+        const val DEFAULT_URL_LABEL = "Qwen2.5-1.5B Instruct (LiteRT, 약 1.6GB)"
 
         const val USER_AGENT = "jini-memo-android"
     }

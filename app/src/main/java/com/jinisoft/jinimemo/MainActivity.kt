@@ -85,18 +85,11 @@ class MainActivity : ComponentActivity() {
         if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    /** 폰에 있는 온디바이스 모델 파일(.task) 고르기 — 이 앱에만 두는 Qwen 모델. */
+    /** 폰에 있는 온디바이스 모델 파일(.task) 고르기 — 지니 앱 공유 Qwen 모델로 쓰기. */
     private val modelPicker = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.importOnDeviceModel(uri)
-    }
-
-    /** 폰에 있는 모델 파일(.task)을 지니 앱 공유 모델로 쓰기. */
-    private val gemmaPicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.importGemmaModel(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,15 +161,9 @@ class MainActivity : ComponentActivity() {
                                 onTheme = viewModel::setTheme,
                                 onRefreshModel = viewModel::refreshModelStatus,
                                 onImportSharedModel = { viewModel.importSharedModel() },
-                                onDownloadGemmaModel = { url ->
+                                onDownloadModel = { url ->
                                     askNotificationPermissionIfNeeded()
-                                    viewModel.downloadGemmaModel(url)
-                                },
-                                onDeleteGemmaModel = viewModel::deleteGemmaModel,
-                                onImportGemmaModel = { gemmaPicker.launch(arrayOf("*/*")) },
-                                onDownloadModel = {
-                                    askNotificationPermissionIfNeeded()
-                                    viewModel.downloadOnDeviceModel()
+                                    viewModel.downloadOnDeviceModel(url)
                                 },
                                 onDeleteModel = viewModel::deleteOnDeviceModel,
                                 onImportModel = { modelPicker.launch(arrayOf("*/*")) },

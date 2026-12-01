@@ -48,8 +48,8 @@ import com.jinisoft.jinimemo.BuildConfig
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.SyncState
+import com.jinisoft.jinimemo.model.ModelStatus
 import com.jinisoft.jinimemo.model.ModelStore
-import com.jinisoft.jinimemo.update.ModelDownloader
 import com.jinisoft.jinimemo.update.UpdateChecker
 
 /** 설정 화면: 계정·동기화, AI 모델, 테마, 최신 버전, 앱 정보. */
@@ -66,10 +66,7 @@ fun SettingsScreen(
     onTheme: (ThemeMode) -> Unit,
     onRefreshModel: () -> Unit,
     onImportSharedModel: () -> Unit,
-    onDownloadGemmaModel: (String) -> Unit,
-    onDeleteGemmaModel: () -> Unit,
-    onImportGemmaModel: () -> Unit,
-    onDownloadModel: () -> Unit,
+    onDownloadModel: (String) -> Unit,
     onDeleteModel: () -> Unit,
     onImportModel: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -191,33 +188,18 @@ fun SettingsScreen(
                 ModelOption(
                     model = AiModel.ON_DEVICE,
                     current = state.aiModel,
-                    title = "온디바이스 Gemma 4",
-                    description = "폰에 받아 둔 Gemma 4 모델(MediaPipe LLM Inference)로 폰 안에서만 요약합니다. 다른 지니 앱(브라우저·장기·자막·포토)이 이미 받아 둔 모델이 있으면 다시 받지 않고 그대로 가져와 씁니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
+                    title = "온디바이스 (Qwen2.5-1.5B · 지니 앱 공유)",
+                    description = "폰 안에서만 요약합니다(Qwen2.5-1.5B Instruct, 약 1.6GB). 다른 지니 앱(브라우저·장기·자막·포토)이 이미 받아 둔 모델이 있으면 다시 받지 않고 그대로 가져와 씁니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
                     onSelect = onAiModel,
                 )
                 if (state.aiModel == AiModel.ON_DEVICE) {
-                    SharedGemmaSection(
+                    OnDeviceModelSection(
                         state = state,
                         onRefresh = onRefreshModel,
                         onImportShared = onImportSharedModel,
-                        onDownload = onDownloadGemmaModel,
-                        onImport = onImportGemmaModel,
-                        onDelete = onDeleteGemmaModel,
-                    )
-                }
-                ModelOption(
-                    model = AiModel.ON_DEVICE_QWEN,
-                    current = state.aiModel,
-                    title = "온디바이스 Qwen 1.5B",
-                    description = "이 앱에만 받아 두는 큰 모델(Qwen2.5-1.5B Instruct, 약 1.6GB)로 요약합니다. 지니 앱끼리 나눠 쓰지 않으므로 앱마다 따로 받습니다. 더 자연스러운 문장을 원할 때 고르세요.",
-                    onSelect = onAiModel,
-                )
-                if (state.aiModel == AiModel.ON_DEVICE_QWEN) {
-                    OnDeviceModelSection(
-                        state = state,
                         onDownload = onDownloadModel,
-                        onDelete = onDeleteModel,
                         onImport = onImportModel,
+                        onDelete = onDeleteModel,
                     )
                 }
                 ModelOption(
@@ -296,7 +278,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SharedGemmaSection(
+private fun OnDeviceModelSection(
     state: NotesUiState,
     onRefresh: () -> Unit,
     onImportShared: () -> Unit,
@@ -306,6 +288,7 @@ private fun SharedGemmaSection(
 ) {
     var url by remember { mutableStateOf(ModelStore.DEFAULT_URL) }
     val status = state.modelStatus
+    val sizeLabel = ModelStatus.SIZE_LABEL
     Column(
         Modifier
             .fillMaxWidth()
@@ -347,7 +330,7 @@ private fun SharedGemmaSection(
                 }
             }
             Text(
-                "처음 한 번만 내려받으면(약 555MB) 같은 서명 키의 다른 지니 앱(브라우저·장기·자막·포토)과 함께 씁니다. 한 앱이 받아 두면 나머지는 다시 받지 않습니다.",
+                "처음 한 번만 내려받으면($sizeLabel) 같은 서명 키의 다른 지니 앱(브라우저·장기·자막·포토)과 함께 씁니다. 한 앱이 받아 두면 나머지는 다시 받지 않습니다.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -381,61 +364,7 @@ private fun SharedGemmaSection(
             }
         }
         Text(
-            "Gemma 4 가 응답하지 않으면 위의 '기본'으로 바꿔 폰 안 요약을 그대로 쓸 수 있습니다.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun OnDeviceModelSection(
-    state: NotesUiState,
-    onDownload: () -> Unit,
-    onDelete: () -> Unit,
-    onImport: () -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            "기본 모델: ${ModelDownloader.DEFAULT_MODEL_LABEL}",
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            if (state.onDeviceModelPath.isNotBlank()) {
-                "준비됨 · ${ModelDownloader.formatSize(state.onDeviceBytes)}"
-            } else {
-                "아직 모델이 없습니다. 모델은 앱에 들어 있지 않고 필요할 때 내려받습니다."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        if (state.downloadingModel) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    state.modelProgress ?: "내려받는 중…",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onDownload, enabled = !state.downloadingModel) {
-                Text(if (state.onDeviceModelPath.isBlank()) "모델 내려받기" else "다시 내려받기")
-            }
-            TextButton(onClick = onImport, enabled = !state.downloadingModel) { Text("파일에서 선택") }
-            if (state.onDeviceModelPath.isNotBlank()) {
-                TextButton(onClick = onDelete, enabled = !state.downloadingModel) { Text("모델 지우기") }
-            }
-        }
-        Text(
-            "다른 MediaPipe .task 모델을 폰에 받아 '파일에서 선택'으로 고를 수도 있습니다.",
+            "모델이 응답하지 않으면 위의 '기본'으로 바꿔 폰 안 요약을 그대로 쓸 수 있습니다.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

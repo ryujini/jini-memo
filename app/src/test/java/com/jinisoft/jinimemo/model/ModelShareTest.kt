@@ -11,7 +11,7 @@ import java.io.File
 import java.io.IOException
 
 /**
- * 온디바이스 Gemma 4 모델 — 이 앱에 두는 파일, 다른 지니 앱과 나눠 주는 provider 계약,
+ * 온디바이스 Qwen2.5-1.5B 모델 — 이 앱에 두는 파일, 다른 지니 앱과 나눠 주는 provider 계약,
  * 그리고 다른 지니 앱의 창구를 읽는 규칙.
  *
  * 안드로이드 기기 없이 임시 폴더로 확인합니다(모델 저장소는 폴더만 받습니다).
@@ -100,8 +100,8 @@ class ModelShareTest {
         assertEquals("모델 폴더 이름은 다른 지니 앱과 같습니다", "models", ModelStore.DIR_NAME)
         assertEquals("모델 파일은 그 폴더 안에 있습니다", s.dir, s.file.parentFile)
         assertEquals(ModelStatus.FILE_NAME, s.file.name)
-        assertEquals("gemma4.task", ModelStatus.FILE_NAME)
-        assertEquals("gemma-4-liteRT", ModelStatus.MODEL_ID)
+        assertEquals("qwen2.5-1.5b-instruct-q8.task", ModelStatus.FILE_NAME)
+        assertEquals("qwen2.5-1.5b-instruct", ModelStatus.MODEL_ID)
     }
 
     @Test
@@ -109,6 +109,14 @@ class ModelShareTest {
         val s = store()
         File(root.parentFile, "다른곳.task").writeBytes(ByteArray(4096))
         assertFalse("모델 폴더 밖의 파일은 모델로 보지 않습니다", s.status(minBytes = 1024).ready)
+    }
+
+    @Test
+    fun theSharedModelIsTheQwenOneAllFiveAppsAgreeOn() {
+        assertEquals("Qwen2.5-1.5B Instruct", ModelStatus.LABEL)
+        assertEquals("약 1.6GB", ModelStatus.SIZE_LABEL)
+        assertTrue(ModelStore.DEFAULT_URL.contains("Qwen2.5-1.5B-Instruct"))
+        assertTrue(ModelStatus.MIN_BYTES >= 300L * 1024 * 1024)
     }
 
     @Test
@@ -123,13 +131,13 @@ class ModelShareTest {
     @Test
     fun statusRowIsReadFromCursorColumns() {
         val columns = listOf("model_id", "file_name", "size_bytes", "ready", "version")
-        val values = listOf<String?>("gemma-4-liteRT", "gemma4.task", "582000000", "1", "1")
+        val values = listOf<String?>("qwen2.5-1.5b-instruct", "qwen2.5-1.5b-instruct-q8.task", "1600000000", "1", "2")
         val status = ModelShare.parseStatus(columns, values)
         assertTrue(status.ready)
-        assertEquals(582000000L, status.sizeBytes)
-        assertEquals("582MB", status.sizeLabel)
+        assertEquals(1_600_000_000L, status.sizeBytes)
+        assertEquals("1.6GB", status.sizeLabel)
         assertEquals(ModelStatus.MODEL_ID, status.modelId)
-        assertEquals("1", status.version)
+        assertEquals("2", status.version)
     }
 
     @Test
@@ -145,12 +153,12 @@ class ModelShareTest {
         val columns = listOf("name", "size", "mime")
         val status = ModelShare.parseListing(
             columns,
-            listOf("gemma3-1b-it-int4.task", "582000000", "application/x-tflite-task"),
+            listOf("qwen2.5-1.5b-instruct-q8.task", "1600000000", "application/x-tflite-task"),
             source = "com.ryujini.cleanshieldbrowser.modelshare"
         )
         assertTrue(status != null && status.ready)
-        assertEquals("gemma3-1b-it-int4.task", status!!.fileName)
-        assertEquals("gemma3-1b-it-int4", status.modelId)
+        assertEquals("qwen2.5-1.5b-instruct-q8.task", status!!.fileName)
+        assertEquals("qwen2.5-1.5b-instruct-q8", status.modelId)
         assertEquals("com.ryujini.cleanshieldbrowser.modelshare", status.source)
     }
 
@@ -158,7 +166,7 @@ class ModelShareTest {
     fun listingIgnoresFilesThatAreNotModelsOrTooSmall() {
         val columns = listOf("name", "size", "mime")
         assertNull("모델 확장자가 아니면 건너뜁니다", ModelShare.parseListing(columns, listOf("notes.txt", "600000000", "text/plain")))
-        assertNull("받다 만 파일은 건너뜁니다", ModelShare.parseListing(columns, listOf("gemma4.task", "1024", "application/octet-stream")))
+        assertNull("받다 만 파일은 건너뜁니다", ModelShare.parseListing(columns, listOf("qwen2.5-1.5b-instruct-q8.task", "1024", "application/octet-stream")))
     }
 
     @Test
@@ -218,7 +226,7 @@ class ModelShareTest {
         )
         assertEquals(
             JiniModelShareProvider.PathKind.MODEL,
-            JiniModelShareProvider.pathKind(listOf("model", "gemma4.task"))
+            JiniModelShareProvider.pathKind(listOf("model", "qwen2.5-1.5b-instruct-q8.task"))
         )
         assertNull("약속에 없는 경로는 답하지 않습니다", JiniModelShareProvider.pathKind(listOf("무엇")))
         assertNull("status 아래 하위 경로는 없습니다", JiniModelShareProvider.pathKind(listOf("status", "x")))
@@ -227,8 +235,14 @@ class ModelShareTest {
 
     @Test
     fun providerFindsTheModelNameFromPathOrId() {
-        assertEquals("gemma4.task", JiniModelShareProvider.wantedModelName(listOf("model", "gemma4.task"), null))
-        assertEquals("gemma-4-liteRT", JiniModelShareProvider.wantedModelName(listOf("model"), "gemma-4-liteRT"))
+        assertEquals(
+            "qwen2.5-1.5b-instruct-q8.task",
+            JiniModelShareProvider.wantedModelName(listOf("model", "qwen2.5-1.5b-instruct-q8.task"), null)
+        )
+        assertEquals(
+            "qwen2.5-1.5b-instruct",
+            JiniModelShareProvider.wantedModelName(listOf("model"), "qwen2.5-1.5b-instruct")
+        )
         assertNull("이름을 주지 않으면 사용 중인 모델입니다", JiniModelShareProvider.wantedModelName(listOf("model"), null))
     }
 
@@ -266,5 +280,43 @@ class ModelShareTest {
             "com.ryujini.permission.JINI_MODEL_SHARE",
             ModelShare.PERMISSION
         )
+    }
+
+    /* ---------------- 예전 버전이 받아 둔 모델 ---------------- */
+
+    @Test
+    fun legacyOnDeviceModelIsFoundWithoutDownloadingAgain() {
+        val legacyDir = File(root.parentFile, "ondevice").apply { mkdirs() }
+        val legacyFile = File(legacyDir, ModelStatus.FILE_NAME)
+        java.io.RandomAccessFile(legacyFile, "rw").use { it.setLength(ModelStatus.MIN_BYTES + 1024L) }
+
+        val s = ModelStore(root, legacyFile)
+
+        assertTrue(s.status().ready)
+        assertEquals(legacyFile.absolutePath, s.currentFile()?.absolutePath)
+
+        assertTrue(s.adoptLegacy())
+        assertTrue(s.file.isFile)
+        assertTrue(s.status().ready)
+        legacyFile.delete()
+        legacyDir.delete()
+    }
+
+    @Test
+    fun adoptingLegacyDoesNothingWhenThereIsNoLegacyModel() {
+        val s = ModelStore(root, File(root.parentFile, "ondevice/" + ModelStatus.FILE_NAME))
+        assertFalse(s.adoptLegacy())
+        assertFalse(s.file.exists())
+    }
+
+    @Test
+    fun settingsPathIsAdoptedToo() {
+        val picked = File(root.parentFile, "picked-model.task")
+        java.io.RandomAccessFile(picked, "rw").use { it.setLength(ModelStatus.MIN_BYTES + 1024L) }
+
+        val s = ModelStore(root, null)
+        assertTrue(s.adoptLegacy(picked))
+        assertTrue(s.file.isFile)
+        picked.delete()
     }
 }

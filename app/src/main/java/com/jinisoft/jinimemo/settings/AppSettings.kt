@@ -8,18 +8,29 @@ enum class AiModel(val label: String) {
     BASIC("기본"),
 
     /**
-     * 폰에 받아 둔 Gemma 4 모델(MediaPipe LLM Inference)로 폰 안에서 요약합니다.
-     * 같은 서명 키의 다른 지니 앱과 모델 파일을 나눠 씁니다(설정 › AI 모델).
+     * 폰에 받아 둔 온디바이스 모델(Qwen2.5-1.5B)로 폰 안에서 요약합니다.
+     * 같은 서명 키의 다른 지니 앱과 모델 파일 한 벌을 나눠 씁니다(설정 › AI 모델).
      */
-    ON_DEVICE("온디바이스 Gemma 4"),
-
-    /**
-     * 이 앱에만 두는 큰 온디바이스 모델(Qwen2.5-1.5B). 지니 앱끼리 나눠 쓰지 않습니다.
-     */
-    ON_DEVICE_QWEN("온디바이스 Qwen 1.5B"),
+    ON_DEVICE("온디바이스 (Qwen2.5-1.5B · 지니 앱 공유)"),
 
     /** Gemini API 키를 넣고 고품질 요약·손글씨/사진 인식을 씁니다. */
-    GEMINI("제미나이 API"),
+    GEMINI("제미나이 API");
+
+    companion object {
+        /**
+         * 저장해 둔 이름을 모델로. 예전 버전에서 고른 `ON_DEVICE_QWEN`(이 앱에만 받던 Qwen)과
+         * `Gemma 4` 계열 값도 같은 온디바이스 Qwen 으로 옮겨 줍니다(2026-12-01 통일 결정).
+         */
+        fun fromStored(name: String?): AiModel {
+            val key = name.orEmpty().trim().uppercase()
+            return when {
+                key == "BASIC" -> BASIC
+                key == "GEMINI" -> GEMINI
+                key.contains("ON_DEVICE") || key.contains("GEMMA") || key.contains("QWEN") -> ON_DEVICE
+                else -> BASIC
+            }
+        }
+    }
 }
 
 /** 설정에서 고르는 화면 테마. */
@@ -34,7 +45,11 @@ data class AppSettings(
     val aiModel: AiModel = AiModel.BASIC,
     val theme: ThemeMode = ThemeMode.LIGHT,
     val geminiKey: String = "",
-    /** 온디바이스 모델 파일(.task/.bin)의 폰 안 경로. 없으면 빈 값. */
+    /**
+     * 예전 버전(v1.1.3 이하)이 이 앱에만 받아 둔 온디바이스 모델 파일의 경로.
+     * v1.1.4 부터는 `filesDir/models` 의 공유 모델 하나만 쓰지만, 예전에 받아 둔 파일을
+     * 찾아 옮기는 데(다시 1.6GB 를 받지 않게) 이 값을 그대로 씁니다.
+     */
     val onDeviceModelPath: String = "",
     /**
      * 홈 화면 위젯에 고정해 보여 줄 메모 ID. 비어 있으면 위젯이 가장 최근 메모를 보여 줍니다.
@@ -51,7 +66,8 @@ class SettingsStore(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun load(): AppSettings = AppSettings(
-        aiModel = AiModel.entries.firstOrNull { it.name == prefs.getString(KEY_MODEL, null) } ?: AiModel.BASIC,
+        // 예전에 고른 값(ON_DEVICE_QWEN·Gemma)도 온디바이스 Qwen 하나로 옮겨 읽습니다.
+        aiModel = AiModel.fromStored(prefs.getString(KEY_MODEL, null)),
         theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.LIGHT,
         geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
         onDeviceModelPath = prefs.getString(KEY_ON_DEVICE, "").orEmpty(),

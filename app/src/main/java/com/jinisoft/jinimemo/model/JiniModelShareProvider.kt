@@ -10,7 +10,7 @@ import java.io.File
 import java.io.FileNotFoundException
 
 /**
- * 이 앱이 내려받아 둔 온디바이스 Gemma 4 모델을 같은 서명 키의 다른 지니 앱에 나눠 주는 provider.
+ * 이 앱이 내려받아 둔 온디바이스 모델(Qwen2.5-1.5B)을 같은 서명 키의 다른 지니 앱에 나눠 주는 provider.
  *
  *   content://com.jinisoft.jinimemo.modelshare/status        → model_id, file_name, size_bytes, ready(1/0), version
  *   content://com.jinisoft.jinimemo.modelshare/models        → name, size, mime   (지니브라우저 창구 모양)
@@ -58,8 +58,8 @@ class JiniModelShareProvider : ContentProvider() {
         if (wanted != null && wanted != ModelStatus.FILE_NAME && wanted != ModelStatus.MODEL_ID) {
             throw FileNotFoundException("그런 모델이 없습니다: $wanted")
         }
-        val file: File = store().file
-        if (!file.isFile) throw FileNotFoundException("모델이 아직 없습니다")
+        // 예전 자리(ondevice/)에 받아 둔 모델도 같은 모델로 나눠 줍니다.
+        val file: File = store().currentFile() ?: throw FileNotFoundException("모델이 아직 없습니다")
         if (file.length() < ModelStatus.MIN_BYTES) throw FileNotFoundException("모델을 아직 받는 중입니다")
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
@@ -93,7 +93,7 @@ class JiniModelShareProvider : ContentProvider() {
         const val AUTHORITY_SELF = ModelShare.SELF_AUTHORITY
         const val AUTHORITY_ALIAS = ModelShare.SELF_ALIAS_AUTHORITY
 
-        const val MIME_ITEM = "vnd.android.cursor.item/vnd.ryujini.gemma"
+        const val MIME_ITEM = "vnd.android.cursor.item/vnd.ryujini.model"
         const val MIME_DIR = "vnd.android.cursor.dir/vnd.ryujini.model"
 
         /** 경로(`/status`, `/models`, `/model/<이름>`)를 가립니다. (단위 테스트로 확인합니다.) */

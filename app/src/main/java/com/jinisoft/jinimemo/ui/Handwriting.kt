@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -20,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -355,30 +355,22 @@ fun InkToolbar(
             }
         }
 
+        // 6개 버튼을 같은 칸 너비·같은 높이로 나란히 둡니다(아이콘 위, 한 줄 글자 아래).
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            ToolChip("✏️", "펜", tool == InkTool.PEN) { onTool(InkTool.PEN) }
-            ToolChip("🖍", "형광펜", tool == InkTool.HIGHLIGHTER) { onTool(InkTool.HIGHLIGHTER) }
-            ToolChip("⭕", "올가미", tool == InkTool.LASSO) { onTool(InkTool.LASSO) }
-            ToolChip("🧽", "지우개", tool == InkTool.ERASER) { onTool(InkTool.ERASER) }
-            Spacer(Modifier.weight(1f))
-            ToolChip("↩️", "되돌리기", false, enabled = hasStrokes) { onUndo() }
-            TextButton(
-                onClick = onClear,
-                enabled = hasStrokes,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = null,
-                    modifier = Modifier.size(17.dp),
-                )
-                Spacer(Modifier.size(3.dp))
-                Text("전체 지우기", fontSize = 11.sp)
+            ToolButton(JiniIcons.Pen, "펜", tool == InkTool.PEN, Modifier.weight(1f)) { onTool(InkTool.PEN) }
+            ToolButton(JiniIcons.Highlighter, "형광펜", tool == InkTool.HIGHLIGHTER, Modifier.weight(1f)) {
+                onTool(InkTool.HIGHLIGHTER)
             }
+            ToolButton(JiniIcons.Lasso, "올가미", tool == InkTool.LASSO, Modifier.weight(1f)) { onTool(InkTool.LASSO) }
+            ToolButton(JiniIcons.Eraser, "지우개", tool == InkTool.ERASER, Modifier.weight(1f)) { onTool(InkTool.ERASER) }
+            ToolButton(JiniIcons.Undo, "되돌리기", false, Modifier.weight(1f), enabled = hasStrokes) { onUndo() }
+            ToolButton(JiniIcons.ClearAll, "전체 지우기", false, Modifier.weight(1f), enabled = hasStrokes) { onClear() }
         }
 
         if (tool == InkTool.PEN || tool == InkTool.HIGHLIGHTER) {
@@ -419,28 +411,54 @@ fun InkToolbar(
     }
 }
 
+/**
+ * 도구 버튼 하나. 여섯 개가 모두 같은 모양이 되도록 여기 한 곳에서 그립니다.
+ *
+ * - 위: 라인 아이콘 21dp(모두 같은 굵기·모양)
+ * - 아래: 한 줄 글자 10sp(줄바꿈 없이)
+ * - 선택된 도구만 둥근 하이라이트, 쓸 수 없는 도구는 흐리게
+ */
 @Composable
-private fun ToolChip(
-    emoji: String,
+private fun ToolButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val background = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val colors = MaterialTheme.colorScheme
+    val content = when {
+        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+        active -> colors.onPrimaryContainer
+        else -> colors.onSurfaceVariant
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (active) colors.primaryContainer else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
-            .background(background, RoundedCornerShape(10.dp))
-            .padding(horizontal = 7.dp, vertical = 4.dp),
+            .padding(horizontal = 2.dp),
     ) {
-        Text(emoji, fontSize = 19.sp)
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = content,
+            modifier = Modifier.size(21.dp),
+        )
+        Spacer(Modifier.height(3.dp))
         Text(
-            label,
-            fontSize = 10.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            text = label,
+            // 기기 글자 크기를 키운 폰에서도 '전체 지우기'가 잘리지 않게 조금 작게 잡습니다.
+            fontSize = 9.5.sp,
+            lineHeight = 12.sp,
+            maxLines = 1,
+            softWrap = false,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = content,
         )
     }
 }

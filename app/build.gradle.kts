@@ -20,8 +20,8 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
 
         // google-services.json 의 웹 클라이언트 ID 가 없을 때 쓰는 대비값.
         // (google-services 플러그인이 default_web_client_id 리소스를 만들어 주면 그 값이 우선입니다)
