@@ -1,0 +1,116 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    // google-services.json 을 읽어 Firebase 설정(리소스)을 만들어 주는 플러그인
+    id("com.google.gms.google-services")
+}
+
+// 릴리스 서명: CI(GitHub Actions)가 secret 에서 풀어 놓은 키스토어 경로를
+// SIGNING_KEY_FILE 로 넘겨 주면 그 열쇠로 서명하고, 없으면 debug 열쇠로 서명합니다.
+val signingKeyFile: File? = System.getenv("SIGNING_KEY_FILE")
+    ?.let { File(it) }
+    ?.takeIf { it.isFile }
+val hasSigningKey = signingKeyFile != null
+
+android {
+    namespace = "com.jinisoft.jinimemo"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.jinisoft.jinimemo"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0.0"
+
+        // google-services.json 의 웹 클라이언트 ID 가 없을 때 쓰는 대비값.
+        // (google-services 플러그인이 default_web_client_id 리소스를 만들어 주면 그 값이 우선입니다)
+        buildConfigField("String", "WEB_CLIENT_ID", "\"${project.findProperty("jiniMemoWebClientId") ?: ""}\"")
+    }
+
+    signingConfigs {
+        if (hasSigningKey) {
+            create("release") {
+                storeFile = signingKeyFile
+                storePassword = System.getenv("SIGNING_STORE_PASS")
+                keyAlias = System.getenv("SIGNING_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASS")
+                storeType = if (signingKeyFile!!.name.endsWith(".jks")) "JKS" else "PKCS12"
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = if (hasSigningKey) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    composeOptions {
+        // Kotlin 1.9.24 와 짝이 맞는 Compose 컴파일러
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.2")
+
+    implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // Firebase 인증(Google 로그인) — '누가 로그인했는지'만 확인합니다. 메모는 저장하지 않습니다.
+    implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
+    implementation("com.google.firebase:firebase-auth")
+
+    // 기기에 저장된 Google 계정으로 로그인 + 드라이브 접근 토큰 (Credential Manager / Google Identity)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
+
+    // Google Drive REST v3 (appDataFolder) 호출
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Firebase Task 를 코루틴에서 await() 로 기다리기 위해 필요
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}

@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "662547093928",
+    "project_id": "jinimemo",
+    "storage_bucket": "jinimemo.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:662547093928:android:1b7e2f75a80006c8df659d",
+        "android_client_info": {
+          "package_name": "com.jinisoft.jinimemo"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "662547093928-gtqj5b7umkm0jj67bgca4ei2f2hv77pg.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.jinisoft.jinimemo",
+            "certificate_hash": "5fca7c244dfbe68210aa128dbad448c7086e904a"
+          }
+        },
+        {
+          "client_id": "662547093928-lqpicss4fpdvv43qrc30bv5kv87laf99.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBhZ3JUSsQ5ot3RaUGWtGxnYWY7dsRrnak"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "662547093928-lqpicss4fpdvv43qrc30bv5kv87laf99.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

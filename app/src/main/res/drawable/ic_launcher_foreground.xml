@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 지니메모 런처 아이콘 앞면: 모서리가 접힌 종이 메모 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 종이 -->
+    <path
+        android:fillColor="#FFF8E7"
+        android:pathData="M36,26 L64,26 L76,38 L76,78 A6,6 0 0,1 70,84 L36,84 A6,6 0 0,1 30,78 L30,32 A6,6 0 0,1 36,26 Z" />
+
+    <!-- 접힌 모서리 -->
+    <path
+        android:fillColor="#E6D2A8"
+        android:pathData="M64,26 L76,38 L64,38 Z" />
+
+    <!-- 글줄 -->
+    <path
+        android:fillColor="#A1887F"
+        android:pathData="M38,48 L68,48 L68,52 L38,52 Z" />
+    <path
+        android:fillColor="#A1887F"
+        android:pathData="M38,58 L68,58 L68,62 L38,62 Z" />
+    <path
+        android:fillColor="#BCAAA4"
+        android:pathData="M38,68 L58,68 L58,72 L38,72 Z" />
+</vector>
