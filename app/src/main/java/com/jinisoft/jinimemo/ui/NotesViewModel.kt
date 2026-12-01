@@ -230,13 +230,25 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val user = googleAuth.signIn(activity)
                 _state.update { it.copy(accountEmail = user.email) }
-                googleAuth.ensureDriveAccess(activity)
-                _state.update {
-                    it.copy(signingIn = false, message = "${user.email} 계정으로 로그인했습니다. 메모가 내 드라이브에 저장됩니다.")
+                // 드라이브 권한은 따로 확인합니다. 여기서 실패해도 로그인 자체는 유지합니다.
+                try {
+                    googleAuth.ensureDriveAccess(activity)
+                    _state.update {
+                        it.copy(signingIn = false, message = "${user.email} 계정으로 로그인했습니다. 메모가 내 드라이브에 저장됩니다.")
+                    }
+                    sync.start()
+                } catch (consent: DriveConsentRequired) {
+                    _state.update { it.copy(signingIn = false, pendingConsent = consent.intentSender) }
+                } catch (drive: Exception) {
+                    _state.update {
+                        it.copy(
+                            signingIn = false,
+                            message = "로그인했습니다. 드라이브 연결은 설정에서 '드라이브 다시 연결'을 눌러 주세요.",
+                            syncState = SyncState.ERROR,
+                            syncMessage = drive.message,
+                        )
+                    }
                 }
-                sync.start()
-            } catch (e: DriveConsentRequired) {
-                _state.update { it.copy(signingIn = false, pendingConsent = e.intentSender) }
             } catch (e: GetCredentialCancellationException) {
                 _state.update { it.copy(signingIn = false, message = "로그인을 취소했습니다.") }
             } catch (e: NoCredentialException) {
