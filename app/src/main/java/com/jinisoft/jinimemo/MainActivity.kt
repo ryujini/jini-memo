@@ -1,8 +1,12 @@
 package com.jinisoft.jinimemo
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -27,8 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jinisoft.jinimemo.data.Media
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.ui.NotesScreen
 import com.jinisoft.jinimemo.ui.NotesViewModel
@@ -51,11 +58,31 @@ class MainActivity : ComponentActivity() {
         viewModel.onConsentResult(result.resultCode == Activity.RESULT_OK)
     }
 
-    /** 메모에 붙일 사진. 안드로이드 기본 사진 선택기를 씁니다(권한 요청 없음). */
-    private val imagePicker = registerForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) viewModel.attachImage(uri)
+    /**
+     * 메모에 붙일 사진·동영상. 안드로이드 기본 사진 선택기로 한 번에 여러 개를 고릅니다
+     * (권한 요청 없음). 사진과 동영상을 함께 고를 수 있습니다.
+     */
+    private val mediaPicker = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(Media.MAX_ITEMS)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachMedia(uris)
+    }
+
+    /**
+     * 안드로이드 13+ 에서 다운로드 진행률 알림을 보여 주려면 알림 권한이 필요합니다.
+     * 허용하지 않아도 다운로드는 포그라운드 서비스로 그대로 진행됩니다.
+     */
+    private val notificationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* 허용 여부와 상관없이 다운로드는 이어집니다. */ }
+
+    private fun askNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     /** 폰에 있는 온디바이스 모델 파일(.task) 고르기 — 이 앱에만 두는 Qwen 모델. */
@@ -83,8 +110,12 @@ class MainActivity : ComponentActivity() {
                     val window = (view.context as? Activity)?.window ?: return@SideEffect
                     window.statusBarColor = background.toArgb()
                     window.navigationBarColor = background.toArgb()
-                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars =
-                        state.theme != ThemeMode.DARK
+                    // 화면 전체를 테마 색으로 칠해, 다크 모드에서 안드로이드 기본 흰 창이 비치지 않게 합니다.
+                    window.setBackgroundDrawable(ColorDrawable(background.toArgb()))
+                    WindowCompat.getInsetsController(window, view).apply {
+                        isAppearanceLightStatusBars = state.theme != ThemeMode.DARK
+                        isAppearanceLightNavigationBars = state.theme != ThemeMode.DARK
+                    }
                 }
 
                 var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -96,6 +127,11 @@ class MainActivity : ComponentActivity() {
                         snackbar.showSnackbar(message)
                         viewModel.consumeMessage()
                     }
+                }
+
+                // 위젯에서 메모를 열거나 새 메모를 누르면 설정 화면에 있더라도 편집 화면으로 돌아옵니다.
+                LaunchedEffect(state.openEditorSignal) {
+                    if (state.openEditorSignal > 0) showSettings = false
                 }
 
                 // 드라이브 접근 동의가 필요하면 그 화면을 띄웁니다.
@@ -110,105 +146,139 @@ class MainActivity : ComponentActivity() {
                     if (showSettings) showSettings = false else viewModel.closePanel()
                 }
 
-                Box(Modifier.fillMaxSize()) {
-                    if (state.theme == ThemeMode.PAPER) {
-                        PaperTexture(Modifier.fillMaxSize())
-                    }
+                // Scaffold 가 투명해도 뒤에 테마 배경이 깔리도록 화면 전체를 Surface 로 감쌉니다.
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = background,
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        if (state.theme == ThemeMode.PAPER) {
+                            PaperTexture(Modifier.fillMaxSize())
+                        }
 
-                    if (showSettings) {
-                        SettingsScreen(
-                            state = state,
-                            onBack = { showSettings = false },
-                            onSignIn = { viewModel.signIn(this@MainActivity) },
-                            onSignOut = viewModel::signOut,
-                            onReconnect = { viewModel.reconnect(this@MainActivity) },
-                            onAiModel = viewModel::setAiModel,
-                            onGeminiKey = viewModel::setGeminiKey,
-                            onTheme = viewModel::setTheme,
-                            onRefreshModel = viewModel::refreshModelStatus,
-                            onImportSharedModel = { viewModel.importSharedModel() },
-                            onDownloadGemmaModel = { url -> viewModel.downloadGemmaModel(url) },
-                            onDeleteGemmaModel = viewModel::deleteGemmaModel,
-                            onImportGemmaModel = { gemmaPicker.launch(arrayOf("*/*")) },
-                            onDownloadModel = viewModel::downloadOnDeviceModel,
-                            onDeleteModel = viewModel::deleteOnDeviceModel,
-                            onImportModel = { modelPicker.launch(arrayOf("*/*")) },
-                            onCheckUpdate = viewModel::checkForUpdate,
-                            onDownloadUpdate = viewModel::startUpdateDownload,
-                            onOpenReleasePage = {
-                                val url = UpdateChecker.pageUrl(state.update.info)
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            },
-                        )
-                    } else {
-                        NotesScreen(
-                            state = state,
-                            onTogglePanel = viewModel::togglePanel,
-                            onClosePanel = viewModel::closePanel,
-                            onQueryChange = viewModel::setQuery,
-                            onSelectNote = viewModel::selectNote,
-                            onNewNote = viewModel::newNote,
-                            onDeleteNote = viewModel::deleteSelected,
-                            onDeleteNoteById = viewModel::deleteNote,
-                            onTitleChange = viewModel::setTitle,
-                            onContentChange = viewModel::setContent,
-                            onOpenSettings = { showSettings = true },
-                            onToggleSpeak = viewModel::toggleSpeak,
-                            onPickImage = {
-                                imagePicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onRemoveImage = viewModel::removeImage,
-                            onRequestLock = viewModel::requestLock,
-                            onRequestUnlock = viewModel::requestUnlock,
-                            onSummarize = viewModel::summarizeNote,
-                            onEditorMode = viewModel::setEditorMode,
-                            onInkTool = viewModel::setInkTool,
-                            onInkColor = viewModel::setInkColor,
-                            onInkWidth = viewModel::setInkWidth,
-                            onAddStroke = viewModel::addStroke,
-                            onErase = viewModel::eraseStrokes,
-                            onLasso = viewModel::selectWithLasso,
-                            onUndoInk = viewModel::undoStroke,
-                            onClearInk = viewModel::clearInk,
-                            onConvertSelection = viewModel::convertSelection,
-                            onClearSelection = viewModel::clearSelection,
-                            onReadAllInk = viewModel::readAllHandwriting,
+                        if (showSettings) {
+                            SettingsScreen(
+                                state = state,
+                                onBack = { showSettings = false },
+                                onSignIn = { viewModel.signIn(this@MainActivity) },
+                                onSignOut = viewModel::signOut,
+                                onReconnect = { viewModel.reconnect(this@MainActivity) },
+                                onAiModel = viewModel::setAiModel,
+                                onGeminiKey = viewModel::setGeminiKey,
+                                onTheme = viewModel::setTheme,
+                                onRefreshModel = viewModel::refreshModelStatus,
+                                onImportSharedModel = { viewModel.importSharedModel() },
+                                onDownloadGemmaModel = { url ->
+                                    askNotificationPermissionIfNeeded()
+                                    viewModel.downloadGemmaModel(url)
+                                },
+                                onDeleteGemmaModel = viewModel::deleteGemmaModel,
+                                onImportGemmaModel = { gemmaPicker.launch(arrayOf("*/*")) },
+                                onDownloadModel = {
+                                    askNotificationPermissionIfNeeded()
+                                    viewModel.downloadOnDeviceModel()
+                                },
+                                onDeleteModel = viewModel::deleteOnDeviceModel,
+                                onImportModel = { modelPicker.launch(arrayOf("*/*")) },
+                                onCheckUpdate = viewModel::checkForUpdate,
+                                onDownloadUpdate = viewModel::startUpdateDownload,
+                                onOpenReleasePage = {
+                                    val url = UpdateChecker.pageUrl(state.update.info)
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                },
+                            )
+                        } else {
+                            NotesScreen(
+                                state = state,
+                                onTogglePanel = viewModel::togglePanel,
+                                onClosePanel = viewModel::closePanel,
+                                onQueryChange = viewModel::setQuery,
+                                onSelectNote = viewModel::selectNote,
+                                onNewNote = viewModel::newNote,
+                                onDeleteNote = viewModel::deleteSelected,
+                                onDeleteNoteById = viewModel::deleteNote,
+                                onTitleChange = viewModel::setTitle,
+                                onContentChange = viewModel::setContent,
+                                onOpenSettings = { showSettings = true },
+                                onToggleSpeak = viewModel::toggleSpeak,
+                                onPickMedia = {
+                                    mediaPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                },
+                                onRemoveAttachment = viewModel::removeAttachment,
+                                onSetWidgetNote = viewModel::setWidgetNote,
+                                onRequestLock = viewModel::requestLock,
+                                onRequestUnlock = viewModel::requestUnlock,
+                                onSummarize = viewModel::summarizeNote,
+                                onEditorMode = viewModel::setEditorMode,
+                                onInkTool = viewModel::setInkTool,
+                                onInkColor = viewModel::setInkColor,
+                                onInkWidth = viewModel::setInkWidth,
+                                onAddStroke = viewModel::addStroke,
+                                onErase = viewModel::eraseStrokes,
+                                onLasso = viewModel::selectWithLasso,
+                                onUndoInk = viewModel::undoStroke,
+                                onClearInk = viewModel::clearInk,
+                                onConvertSelection = viewModel::convertSelection,
+                                onClearSelection = viewModel::clearSelection,
+                            )
+                        }
+
+                        state.pinPrompt?.let { prompt ->
+                            PinPromptDialog(
+                                prompt = prompt,
+                                onDismiss = viewModel::closePinPrompt,
+                                onLock = viewModel::confirmLock,
+                                onRemoveLock = viewModel::confirmRemoveLock,
+                                onOpen = viewModel::confirmOpen,
+                            )
+                        }
+
+                        state.summary?.let { dialog ->
+                            SummaryDialogView(
+                                dialog = dialog,
+                                onDismiss = viewModel::closeSummary,
+                                onApply = viewModel::applySummary,
+                            )
+                        }
+
+                        state.ocrDialog?.let { dialog ->
+                            OcrDialogView(
+                                dialog = dialog,
+                                onDismiss = viewModel::closeOcrDialog,
+                            )
+                        }
+
+                        SnackbarHost(
+                            hostState = snackbar,
+                            modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
-
-                    state.pinPrompt?.let { prompt ->
-                        PinPromptDialog(
-                            prompt = prompt,
-                            onDismiss = viewModel::closePinPrompt,
-                            onLock = viewModel::confirmLock,
-                            onRemoveLock = viewModel::confirmRemoveLock,
-                            onOpen = viewModel::confirmOpen,
-                        )
-                    }
-
-                    state.summary?.let { dialog ->
-                        SummaryDialogView(
-                            dialog = dialog,
-                            onDismiss = viewModel::closeSummary,
-                            onApply = viewModel::applySummary,
-                        )
-                    }
-
-                    state.ocrDialog?.let { dialog ->
-                        OcrDialogView(
-                            dialog = dialog,
-                            onDismiss = viewModel::closeOcrDialog,
-                        )
-                    }
-
-                    SnackbarHost(
-                        hostState = snackbar,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
                 }
             }
+        }
+        // 홈 화면 위젯에서 눌러 들어온 경우 그 메모를 열거나 새 메모로 시작합니다.
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        intent ?: return
+        if (intent.getBooleanExtra(EXTRA_NEW_NOTE, false)) {
+            intent.removeExtra(EXTRA_NEW_NOTE)
+            viewModel.requestNewNote()
+            return
+        }
+        val noteId = intent.getStringExtra(EXTRA_NOTE_ID)
+        if (!noteId.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_NOTE_ID)
+            viewModel.requestOpenNote(noteId)
         }
     }
 
@@ -223,5 +293,16 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // 다시 앞으로 나오면 다른 폰에서 온 변경을 확인합니다.
         viewModel.refreshNow()
+    }
+
+    companion object {
+        /** 위젯에서 연 메모 ID. */
+        const val EXTRA_NOTE_ID = "com.jinisoft.jinimemo.extra.NOTE_ID"
+
+        /** 위젯의 `+ 새 메모` 로 들어왔는지. */
+        const val EXTRA_NEW_NOTE = "com.jinisoft.jinimemo.extra.NEW_NOTE"
+
+        const val ACTION_OPEN_NOTE = "com.jinisoft.jinimemo.action.OPEN_NOTE"
+        const val ACTION_NEW_NOTE = "com.jinisoft.jinimemo.action.NEW_NOTE"
     }
 }

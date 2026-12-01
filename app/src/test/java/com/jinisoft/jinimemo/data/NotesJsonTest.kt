@@ -91,4 +91,38 @@ class NotesJsonTest {
         assertTrue(text.contains("\"version\":${NotesJson.VERSION}"))
         assertTrue(text.contains("\"notes\""))
     }
+
+    @Test
+    fun `사진 여러 장과 동영상 첨부도 함께 저장한다`() {
+        val mediaJson = Media.encode(
+            listOf(
+                MediaItem(MediaType.PHOTO),
+                MediaItem(MediaType.VIDEO, base64 = "thumb", file = "v_1.mp4", durationMs = 9000),
+                MediaItem(MediaType.PHOTO, base64 = "second"),
+            )
+        )
+        val note = Note(id = "m", title = "첨부", image = "first", media = mediaJson, updatedAt = 9)
+
+        val decoded = NotesJson.decode(NotesJson.encode(listOf(note)))?.notes?.single()
+
+        assertEquals(note, decoded)
+        assertEquals("first", decoded?.image)
+        assertEquals(3, Media.forNote(decoded!!.image, decoded.media).size)
+    }
+
+    @Test
+    fun `v2 파일에는 media 칸이 없어도 잘 읽는다`() {
+        val old = """{"version":2,"savedAt":1,"notes":[{"id":"a","title":"예전","image":"abc","updatedAt":2}]}"""
+
+        val note = NotesJson.decode(old)?.notes?.single()
+
+        assertEquals("abc", note?.image)
+        assertEquals("", note?.media)
+        assertEquals(1, Media.forNote(note!!.image, note.media).size)
+    }
+
+    @Test
+    fun `저장 형식 버전이 3 이다`() {
+        assertEquals(3, NotesJson.VERSION)
+    }
 }

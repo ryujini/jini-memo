@@ -19,11 +19,14 @@ import com.jinisoft.jinimemo.auth.DriveConsentRequired
 import com.jinisoft.jinimemo.auth.GoogleAuth
 import com.jinisoft.jinimemo.data.Ink
 import com.jinisoft.jinimemo.data.InkStroke
+import com.jinisoft.jinimemo.data.Media
+import com.jinisoft.jinimemo.data.MediaItem
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.data.NotesLocalStore
 import com.jinisoft.jinimemo.data.Pin
 import com.jinisoft.jinimemo.drive.DriveClient
+import com.jinisoft.jinimemo.media.AttachmentStore
 import com.jinisoft.jinimemo.model.ModelShare
 import com.jinisoft.jinimemo.model.ModelStatus
 import com.jinisoft.jinimemo.model.ModelStore
@@ -35,8 +38,11 @@ import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.DriveNotesSync
 import com.jinisoft.jinimemo.sync.SyncState
 import com.jinisoft.jinimemo.tts.NoteTts
+import com.jinisoft.jinimemo.update.ModelDownloadBus
+import com.jinisoft.jinimemo.update.ModelDownloadService
 import com.jinisoft.jinimemo.update.ModelDownloader
 import com.jinisoft.jinimemo.update.UpdateChecker
+import com.jinisoft.jinimemo.widget.MemoWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -119,8 +125,9 @@ data class NotesUiState(
     val inkWidth: Float = Ink.DEFAULT_WIDTH_DP,
     val ocrText: String = "",
 
-    // -- 사진 ------------------------------------------------------------
-    val image: String = "",
+    // -- 사진·동영상 -------------------------------------------------------
+    /** 메모에 붙인 사진·동영상(붙인 순서). 첫 사진은 저장할 때 [Note.image] 칸으로도 함께 둡니다. */
+    val attachments: List<MediaItem> = emptyList(),
     val imageText: String = "",
 
     // -- 잠금 ------------------------------------------------------------
@@ -152,7 +159,19 @@ data class NotesUiState(
     val ttsVoice: String? = null,
 
     val busyLabel: String? = null,
+
+    /** 홈 화면 위젯에 고정해 보여 줄 메모 ID(비어 있으면 최근 메모). */
+    val widgetNoteId: String = "",
+
+    /** 위젯에서 메모를 열어 달라고 할 때마다 1씩 늘어납니다(설정 화면을 벗어나는 신호). */
+    val openEditorSignal: Int = 0,
 ) {
+    /** 지금 메모에 붙인 사진·동영상이 있는지. */
+    val hasAttachments: Boolean get() = attachments.isNotEmpty()
+
+    /** 지금 메모에 붙인 동영상이 있는지. */
+    val hasVideoAttachment: Boolean get() = attachments.any { it.isVideo }
+
     /** 목록에 보여 줄 메모(지운 것 제외, 검색어로 거른 것). */
     val visibleNotes: List<Note> get() = NoteText.filter(notes, query)
 
@@ -220,6 +239,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private var saveJob: Job? = null
     private var inkOcrJob: Job? = null
+    private var widgetRefreshJob: Job? = null
+    /** 위젯에서 눌러 열려고 기다리는 메모 ID(목록을 아직 못 읽었을 때). */
+    private var pendingOpenId: String? = null
     private var settings: AppSettings = AppSettings()
     /** 드라이브에서 처음 불러오는 중인지. 다 불러오면 화면의 로딩 표시를 감춥니다. */
     private var initialSyncPending = false
@@ -262,6 +284,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 onDeviceModelPath = settings.onDeviceModelPath,
                 onDeviceBytes = ModelDownloader.installedBytes(app),
                 modelStatus = modelStore.status(),
+                widgetNoteId = settings.widgetNoteId,
             )
         }
         when (settings.aiModel) {
@@ -269,6 +292,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             AiModel.ON_DEVICE -> prepareOnDevice()
             else -> refreshSharedModel()
         }
+        watchModelDownloads()
         reload()
         googleAuth.currentUser?.let { user ->
             _state.update { it.copy(accountEmail = user.email) }
@@ -289,6 +313,42 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    /** 포그라운드 다운로드 서비스가 알려 주는 진행률을 설정 화면 상태로 옮깁니다. */
+    private fun watchModelDownloads() {
+        viewModelScope.launch {
+            ModelDownloadBus.state.collect { download ->
+                _state.update {
+                    it.copy(
+                        downloadingModel = download.running,
+                        modelProgress = if (download.running) download.label else null,
+                        modelPercent = if (download.running) download.percent else null,
+                    )
+                }
+                if (!download.running) {
+                    val message = download.message ?: return@collect
+                    ModelDownloadBus.consumeMessage()
+                    refreshModelArtifacts(message)
+                }
+            }
+        }
+    }
+
+    /** 다운로드가 끝난 뒤 폰에 있는 모델 상태를 다시 읽어 설정 화면에 반영합니다. */
+    private suspend fun refreshModelArtifacts(message: String) {
+        settings = settingsStore.load()
+        val status = withContext(Dispatchers.IO) { modelStore.status() }
+        _state.update {
+            it.copy(
+                modelStatus = status,
+                onDeviceModelPath = settings.onDeviceModelPath,
+                onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
+                aiModel = settings.aiModel,
+                message = message,
+            )
+        }
+        if (!status.ready) refreshSharedModel()
     }
 
     // -- 목록 -------------------------------------------------------------
@@ -327,7 +387,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 strokes = emptyList(),
                 selectedStrokes = emptySet(),
                 ocrText = "",
-                image = "",
+                attachments = emptyList(),
                 imageText = "",
                 locked = false,
                 pinHash = "",
@@ -370,6 +430,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             reload()
             _state.update { it.copy(message = "메모를 삭제했습니다.") }
             sync.publish()
+            // 위젯에 보이던 메모를 지웠으면 위젯도 바로 새로 그립니다.
+            MemoWidgetProvider.refreshAll(getApplication())
         }
     }
 
@@ -432,8 +494,11 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val id = ensureEditingId()
         val current = _state.value
         val inkJson = if (current.strokes.isEmpty()) "" else Ink.encode(current.strokes)
+        // 첫 사진은 예전 버전과 호환되는 image 칸에, 나머지 사진·동영상은 media 칸에 둡니다.
+        val (imageField, mediaJson) = Media.fieldsOf(current.attachments)
+        val imageText = if (imageField.isBlank()) "" else current.imageText
         if (current.title.isBlank() && current.content.isBlank() && inkJson.isBlank() &&
-            current.ocrText.isBlank() && current.image.isBlank() && !current.editingSaved
+            current.ocrText.isBlank() && imageField.isBlank() && mediaJson.isBlank() && !current.editingSaved
         ) {
             return
         }
@@ -444,8 +509,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             content = current.content,
             ink = inkJson,
             ocrText = current.ocrText,
-            image = current.image,
-            imageText = current.imageText,
+            image = imageField,
+            imageText = imageText,
+            media = mediaJson,
             locked = current.locked,
             pinHash = current.pinHash,
             updatedAt = System.currentTimeMillis(),
@@ -455,6 +521,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val list = withContext(Dispatchers.IO) { store.loadVisible() }
         _state.update { it.copy(notes = list) }
         sync.publish()
+        refreshWidgetSoon()
     }
 
     // -- 손글씨 -----------------------------------------------------------
@@ -622,24 +689,61 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         return old + "\n" + new
     }
 
-    // -- 사진 -------------------------------------------------------------
+    // -- 사진·동영상 --------------------------------------------------------
 
-    /** 사진을 붙이고 사진 속 글자를 읽어 검색에 쓰이게 합니다. */
-    fun attachImage(uri: Uri) {
+    /**
+     * 고른 사진·동영상 여러 개를 한 번에 붙입니다(사진·비디오 버튼).
+     * 첫 사진 속 글자는 읽어 검색에 쓰이게 합니다.
+     */
+    fun attachMedia(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         if (_state.value.selectedId == null) newNote()
-        viewModelScope.launch {
-            _state.update { it.copy(busyLabel = "사진을 준비하는 중…") }
-            val base64 = withContext(Dispatchers.IO) {
-                ImageStore.fromUri(getApplication(), uri)
+        val room = (Media.MAX_ITEMS - _state.value.attachments.size).coerceAtLeast(0)
+        if (room == 0) {
+            _state.update {
+                it.copy(message = "첨부는 메모 하나에 ${Media.MAX_ITEMS}개까지 붙일 수 있습니다.")
             }
-            if (base64 == null) {
-                _state.update { it.copy(busyLabel = null, message = "사진을 읽지 못했습니다.") }
+            return
+        }
+        val picked = uris.take(room)
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "사진·비디오를 준비하는 중…") }
+            val results = withContext(Dispatchers.IO) {
+                picked.map { uri -> AttachmentStore.import(getApplication(), uri) }
+            }
+            val added = results.mapNotNull { it.item }
+            val error = results.firstNotNullOfOrNull { it.error }
+            if (added.isEmpty()) {
+                _state.update {
+                    it.copy(busyLabel = null, message = error ?: "사진이나 동영상을 붙이지 못했습니다.")
+                }
                 return@launch
             }
-            _state.update { it.copy(image = base64, imageText = "", busyLabel = "사진 속 글자를 읽는 중…") }
+            _state.update { it.copy(attachments = it.attachments + added, busyLabel = null) }
             persist()
 
-            val bitmap = withContext(Dispatchers.Default) { ImageStore.toBitmap(base64) }
+            val skipped = picked.size - added.size
+            _state.update {
+                it.copy(
+                    message = when {
+                        error != null -> error
+                        skipped > 0 -> "${added.size}개를 붙였어요. 첨부는 ${Media.MAX_ITEMS}개까지입니다."
+                        else -> "사진·비디오 ${added.size}개를 붙였습니다."
+                    }
+                )
+            }
+
+            // 사진이 처음 붙었으면 그 사진 속 글자를 읽어 검색과 AI 요약에 쓰이게 합니다.
+            val firstPhoto = added.firstOrNull { it.isPhoto }
+            if (firstPhoto != null && _state.value.imageText.isBlank()) readPhotoText(firstPhoto)
+        }
+    }
+
+    /** 붙인 사진 속 글자를 읽어 [NotesUiState.imageText] 에 담습니다. */
+    private fun readPhotoText(item: MediaItem) {
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "사진 속 글자를 읽는 중…") }
+            val bitmap = withContext(Dispatchers.Default) { AttachmentStore.bitmapOf(item) }
             var answer = AiAnswer(null, null)
             if (bitmap != null) {
                 answer = if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
@@ -651,22 +755,73 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             _state.update {
-                it.copy(
-                    busyLabel = null,
-                    imageText = answer.text.orEmpty(),
-                    message = when {
-                        answer.text.isNullOrBlank() -> "사진을 붙였습니다. 사진 속 글자는 찾지 못했습니다."
-                        else -> "사진을 붙이고 사진 속 글자를 검색에 넣었습니다."
-                    },
-                )
+                it.copy(busyLabel = null, imageText = answer.text.orEmpty())
             }
             persist()
         }
     }
 
-    fun removeImage() {
-        _state.update { it.copy(image = "", imageText = "") }
-        persist()
+    /** 첨부 하나를 지웁니다(동영상이면 폰 안 파일도 함께 정리). */
+    fun removeAttachment(index: Int) {
+        val item = _state.value.attachments.getOrNull(index) ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { AttachmentStore.deleteVideo(getApplication(), item) }
+            _state.update { current ->
+                val rest = current.attachments.filterIndexed { position, _ -> position != index }
+                current.copy(
+                    attachments = rest,
+                    // 사진이 하나도 남지 않았으면 사진에서 읽은 글자도 지웁니다.
+                    imageText = if (rest.any { it.isPhoto }) current.imageText else "",
+                )
+            }
+            persist()
+            _state.update { it.copy(message = "첨부를 지웠습니다.") }
+        }
+    }
+
+    // -- 홈 화면 위젯 ------------------------------------------------------
+
+    /** 위젯에 고정해 보여 줄 메모를 정합니다(null 이면 가장 최근 메모를 보여 줌). */
+    fun setWidgetNote(noteId: String?) {
+        val id = noteId?.takeIf { it.isNotBlank() } ?: ""
+        settings = settings.copy(widgetNoteId = id)
+        settingsStore.save(settings)
+        _state.update {
+            it.copy(
+                widgetNoteId = id,
+                message = if (id.isBlank()) "위젯에 고정한 메모를 풀었습니다." else "이 메모를 홈 화면 위젯에 고정했습니다.",
+            )
+        }
+        MemoWidgetProvider.refreshAll(getApplication())
+    }
+
+    /** 위젯에서 누른 메모를 엽니다(메모 목록을 아직 못 읽었으면 다 읽은 뒤에 엽니다). */
+    fun requestOpenNote(id: String) {
+        pendingOpenId = id
+        _state.update { it.copy(openEditorSignal = it.openEditorSignal + 1) }
+        tryOpenPending()
+    }
+
+    /** 위젯의 `+ 새 메모` 로 바로 새 메모를 씁니다. */
+    fun requestNewNote() {
+        newNote()
+        _state.update { it.copy(openEditorSignal = it.openEditorSignal + 1) }
+    }
+
+    private fun tryOpenPending() {
+        val id = pendingOpenId ?: return
+        val note = _state.value.notes.firstOrNull { it.id == id } ?: return
+        pendingOpenId = null
+        selectNote(note.id)
+    }
+
+    /** 글자를 칠 때마다 위젯을 다시 그리면 무거우니 잠깐 모아서 한 번만 새로 그립니다. */
+    private fun refreshWidgetSoon() {
+        widgetRefreshJob?.cancel()
+        widgetRefreshJob = viewModelScope.launch {
+            delay(WIDGET_REFRESH_DELAY_MS)
+            MemoWidgetProvider.refreshAll(getApplication())
+        }
     }
 
     // -- 잠금 -------------------------------------------------------------
@@ -723,6 +878,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 newNote()
             }
             _state.update { it.copy(message = "메모를 암호로 잠갔습니다. 다시 열려면 암호가 필요합니다.") }
+            MemoWidgetProvider.refreshAll(getApplication())
         }
     }
 
@@ -746,6 +902,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     message = "메모 잠금을 풀었습니다.",
                 )
             }
+            MemoWidgetProvider.refreshAll(getApplication())
         }
     }
 
@@ -876,6 +1033,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         settings = settings.copy(theme = theme)
         settingsStore.save(settings)
         _state.update { it.copy(theme = theme) }
+        // 위젯도 앱 테마에 맞춰 배경·글자색을 바꿉니다.
+        MemoWidgetProvider.refreshAll(getApplication())
     }
 
     fun setAiModel(model: AiModel) {
@@ -905,37 +1064,13 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(geminiKeySet = settings.geminiReady) }
     }
 
-    /** 온디바이스 모델을 내려받습니다(기본 Qwen2.5-1.5B, 약 1.6GB). */
+    /**
+     * 온디바이스 모델을 내려받습니다(기본 Qwen2.5-1.5B, 약 1.6GB).
+     * 화면이 꺼지거나 다른 앱으로 넘어가도 멈추지 않도록 포그라운드 서비스가 받습니다.
+     */
     fun downloadOnDeviceModel() {
-        if (_state.value.downloadingModel) return
-        _state.update { it.copy(downloadingModel = true, modelProgress = "0%") }
-        viewModelScope.launch {
-            val result = ModelDownloader.download(getApplication()) { copied, total ->
-                val label = if (total > 0) {
-                    "다운로드 ${copied * 100 / total}% (${ModelDownloader.formatSize(copied)} / ${ModelDownloader.formatSize(total)})"
-                } else {
-                    "다운로드 ${ModelDownloader.formatSize(copied)}"
-                }
-                _state.update { it.copy(modelProgress = label) }
-            }
-            if (result.file != null) {
-                settings = settings.copy(onDeviceModelPath = result.file.absolutePath)
-                settingsStore.save(settings)
-                _state.update {
-                    it.copy(
-                        downloadingModel = false,
-                        modelProgress = null,
-                        onDeviceModelPath = result.file.absolutePath,
-                        onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
-                        message = "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.",
-                    )
-                }
-            } else {
-                _state.update {
-                    it.copy(downloadingModel = false, modelProgress = null, message = result.error ?: "모델을 내려받지 못했습니다.")
-                }
-            }
-        }
+        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
+        ModelDownloadService.startQwenDownload(getApplication())
     }
 
     /** 폰에 있는 모델 파일을 골라 씁니다. */
@@ -1009,9 +1144,12 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 다른 지니 앱의 모델을 이 앱으로 복사해 옵니다. */
+    /**
+     * 다른 지니 앱의 모델을 이 앱으로 복사해 옵니다.
+     * 수백 MB 를 복사하므로 이때도 포그라운드 서비스가 맡아 화면이 꺼져도 이어 갑니다.
+     */
     fun importSharedModel(target: SharedModel? = null) {
-        if (_state.value.downloadingModel) return
+        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
         viewModelScope.launch {
             val shared = target
                 ?: _state.value.sharedModel
@@ -1022,39 +1160,21 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return@launch
             }
-            _state.update {
-                it.copy(
-                    downloadingModel = true,
-                    modelProgress = "${shared.label}에서 모델 가져오는 중…",
-                    modelPercent = null,
-                    sharedModel = shared,
-                )
-            }
-            val result = runCatching {
-                withContext(Dispatchers.IO) {
-                    ModelShare.import(getApplication(), shared, modelStore) { done, total ->
-                        reportProgress("가져오는 중", done, total)
-                    }
-                }
-            }
-            finishGemmaWork(result, "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.")
+            _state.update { it.copy(sharedModel = shared) }
+            ModelDownloadService.startSharedImport(getApplication(), shared)
         }
     }
 
-    /** 공유 Gemma 4 모델을 내려받습니다(약 555MB). 한 번 받으면 다른 지니 앱과 함께 씁니다. */
+    /**
+     * 공유 Gemma 4 모델을 내려받습니다(약 555MB). 한 번 받으면 다른 지니 앱과 함께 씁니다.
+     * 화면이 꺼져도 이어 받도록 포그라운드 서비스가 받습니다.
+     */
     fun downloadGemmaModel(url: String = ModelStore.DEFAULT_URL) {
-        if (_state.value.downloadingModel) return
-        viewModelScope.launch {
-            _state.update { it.copy(downloadingModel = true, modelProgress = "준비 중…", modelPercent = null) }
-            val result = runCatching {
-                withContext(Dispatchers.IO) {
-                    modelStore.download(url.trim().ifEmpty { ModelStore.DEFAULT_URL }) { done, total ->
-                        reportProgress("내려받는 중", done, total)
-                    }
-                }
-            }
-            finishGemmaWork(result, "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.")
-        }
+        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
+        ModelDownloadService.startGemmaDownload(
+            getApplication(),
+            url.trim().ifEmpty { ModelStore.DEFAULT_URL },
+        )
     }
 
     /** 폰에 있는 모델 파일을 골라 공유 모델로 씁니다. */
@@ -1314,7 +1434,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 title = note.title,
                 content = note.content,
                 ocrText = note.ocrText,
-                image = note.image,
+                attachments = Media.forNote(note.image, note.media),
                 imageText = note.imageText,
                 locked = note.locked,
                 pinHash = note.pinHash,
@@ -1344,7 +1464,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         title = selectedNote.title,
                         content = selectedNote.content,
                         ocrText = selectedNote.ocrText,
-                        image = selectedNote.image,
+                        attachments = Media.forNote(selectedNote.image, selectedNote.media),
                         imageText = selectedNote.imageText,
                         locked = selectedNote.locked,
                         pinHash = selectedNote.pinHash,
@@ -1352,6 +1472,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         savedAt = selectedNote.updatedAt,
                     )
                 }
+                tryOpenPending()
                 return@launch
             }
             _state.update {
@@ -1363,7 +1484,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         title = "",
                         content = "",
                         ocrText = "",
-                        image = "",
+                        attachments = emptyList(),
                         imageText = "",
                         strokes = emptyList(),
                         selectedStrokes = emptySet(),
@@ -1375,6 +1496,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(notes = list, selectedId = selection)
                 }
             }
+            tryOpenPending()
+            refreshWidgetSoon()
         }
     }
 
@@ -1392,5 +1515,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val SAVE_DELAY_MS = 400L
         const val INK_OCR_DELAY_MS = 2200L
+        const val WIDGET_REFRESH_DELAY_MS = 400L
     }
 }

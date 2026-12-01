@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">지니메모</string>
+    <!-- 홈 화면 위젯 -->
+    <string name="widget_label">지니메모 메모</string>
+    <string name="widget_description">최근 메모를 홈 화면에서 보고 바로 새 메모를 씁니다.</string>
 </resources>

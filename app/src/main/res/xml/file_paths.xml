@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 다른 앱과 사진·동영상을 나눌 때 FileProvider 로 열어 줄 폴더 -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path
+        name="media"
+        path="media/" />
+    <cache-path
+        name="shared"
+        path="shared/" />
+</paths>

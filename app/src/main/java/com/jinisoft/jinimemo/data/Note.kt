@@ -8,7 +8,9 @@ package com.jinisoft.jinimemo.data
  * - [deleted] 는 삭제 표시(무덤돌). 폰과 드라이브에서 같이 지우려면 행을 지우는 대신
  *   이 값을 true 로 두고 updatedAt 을 올립니다.
  * - [ink] 는 손글씨 획(JSON). [ocrText] 는 손글씨에서 뽑아낸 글자로, 목록 검색에 쓰입니다.
- * - [image] 는 첨부한 사진 한 장(작게 줄인 JPEG 의 base64), [imageText] 는 그 사진에서 뽑은 글자.
+ * - [image] 는 첨부한 첫 사진(작게 줄인 JPEG 의 base64), [imageText] 는 그 사진에서 뽑은 글자.
+ *   v1.1.3 부터 사진 여러 장과 동영상을 붙일 수 있어, 첫 사진만 여기에 두고 나머지는
+ *   [media] 에 적습니다(예전 버전과 그대로 호환).
  * - [locked]/[pinHash] 는 메모 잠금. PIN 원문이 아니라 소금을 섞은 해시만 저장합니다.
  */
 data class Note(
@@ -19,6 +21,7 @@ data class Note(
     val ocrText: String = "",
     val image: String = "",
     val imageText: String = "",
+    val media: String = "",
     val locked: Boolean = false,
     val pinHash: String = "",
     val updatedAt: Long = 0L,
@@ -27,10 +30,16 @@ data class Note(
     /** 실제로 저장할 내용이 있는지 (빈 새 메모인지) 확인할 때 씁니다. */
     val isEmpty: Boolean
         get() = title.isBlank() && content.isBlank() && ink.isBlank() && ocrText.isBlank() &&
-            image.isBlank() && imageText.isBlank()
+            image.isBlank() && imageText.isBlank() && media.isBlank()
 
     /** 손글씨가 있는 메모인지. */
     val hasInk: Boolean get() = Ink.hasStrokes(ink)
+
+    /** 사진이나 동영상을 붙인 메모인지. */
+    val hasMedia: Boolean get() = image.isNotBlank() || media.isNotBlank()
+
+    /** 동영상을 붙인 메모인지. */
+    val hasVideo: Boolean get() = Media.decode(media).any { it.isVideo }
 
     /** 암호가 걸린 메모인지. */
     val isLocked: Boolean get() = Pin.isLocked(locked, pinHash)

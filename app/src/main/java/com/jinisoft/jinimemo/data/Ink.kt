@@ -65,6 +65,49 @@ object Ink {
     const val DEFAULT_WIDTH_DP = 3f
     const val HIGHLIGHTER_WIDTH_DP = 14f
 
+    /** 다크 모드에서 기본(어두운 갈색) 잉크 대신 보여 줄 밝은 잉크색. */
+    const val DARK_INK_COLOR: Int = 0xFFF2E7DA.toInt()
+
+    /**
+     * 배경 밝기에 맞춰 화면에 그릴 잉크색.
+     *
+     * 저장된 색은 그대로 두고 그릴 때만 바꿉니다. 다크 모드에서 어두운 잉크(기본 갈색 등)는
+     * 어두운 배경에 묻히므로 같은 색 기운을 살린 밝은 색으로 올려 그립니다.
+     */
+    fun displayColor(color: Int, darkBackground: Boolean): Int {
+        if (!darkBackground) return color
+        if (color == HIGHLIGHTER_COLOR) return color
+        return if (luminance(color) < 0.34f) lighten(color) else color
+    }
+
+    /** 색의 밝기(0=검정, 1=흰색). */
+    fun luminance(color: Int): Float {
+        val r = (color shr 16 and 0xFF) / 255f
+        val g = (color shr 8 and 0xFF) / 255f
+        val b = (color and 0xFF) / 255f
+        return 0.2126f * r + 0.7152f * g + 0.0722f * b
+    }
+
+    /** 같은 색 기운을 남기며 밝게(각 채널을 흰색 쪽으로 당김). */
+    private fun lighten(color: Int): Int {
+        fun lift(channel: Int): Int = (255f - (255 - channel) * 0.18f).toInt().coerceIn(0, 255)
+        val a = color ushr 24 and 0xFF
+        val r = lift(color shr 16 and 0xFF)
+        val g = lift(color shr 8 and 0xFF)
+        val b = lift(color and 0xFF)
+        return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /**
+     * 손글씨 칸 밖으로 나간 좌표를 칸 안으로 당깁니다.
+     * 모서리에서 손가락이 칸을 벗어나도 선이 네모 밖으로 삐져나가지 않게 합니다.
+     */
+    fun clampPoint(x: Float, y: Float, width: Float, height: Float): InkPoint {
+        val maxX = if (width > 0f) width else 0f
+        val maxY = if (height > 0f) height else 0f
+        return InkPoint(x.coerceIn(0f, maxX), y.coerceIn(0f, maxY))
+    }
+
     fun encode(strokes: List<InkStroke>): String {
         val drawable = strokes.filter { it.isDrawable }
         if (drawable.isEmpty()) return ""

@@ -97,4 +97,52 @@ class InkTest {
         assertEquals(10f, bounds!!.left, 0.001f)
         assertEquals(40f, bounds.bottom, 0.001f)
     }
+
+    @Test
+    fun `다크 모드에서는 어두운 기본 잉크를 밝게 바꿔 그린다`() {
+        val light = Ink.displayColor(Ink.DEFAULT_COLOR, darkBackground = true)
+
+        assertTrue(light != Ink.DEFAULT_COLOR)
+        // 배경에 묻히지 않게 충분히 밝아야 합니다.
+        assertTrue(Ink.luminance(light) > 0.6f)
+        // 밝은 바탕에서는 저장된 색 그대로.
+        assertEquals(Ink.DEFAULT_COLOR, Ink.displayColor(Ink.DEFAULT_COLOR, darkBackground = false))
+    }
+
+    @Test
+    fun `다크 모드에서도 형광펜 색과 밝은 잉크는 그대로 쓴다`() {
+        assertEquals(Ink.HIGHLIGHTER_COLOR, Ink.displayColor(Ink.HIGHLIGHTER_COLOR, darkBackground = true))
+
+        val white = 0xFFFFFFFF.toInt()
+        assertEquals(white, Ink.displayColor(white, darkBackground = true))
+    }
+
+    @Test
+    fun `어두운 파란 잉크도 다크 모드에서 밝게 보인다`() {
+        val blue = 0xFF1A4FBF.toInt()
+
+        val shown = Ink.displayColor(blue, darkBackground = true)
+
+        assertTrue(Ink.luminance(shown) > 0.6f)
+        assertTrue(Ink.luminance(blue) < 0.4f)
+    }
+
+    @Test
+    fun `손글씨 칸 밖으로 나간 좌표는 칸 안으로 당긴다`() {
+        val inside = Ink.clampPoint(x = 40f, y = 30f, width = 100f, height = 80f)
+        assertEquals(40f, inside.x, 0.001f)
+        assertEquals(30f, inside.y, 0.001f)
+
+        val outside = Ink.clampPoint(x = -12f, y = 900f, width = 100f, height = 80f)
+        assertEquals(0f, outside.x, 0.001f)
+        assertEquals(80f, outside.y, 0.001f)
+    }
+
+    @Test
+    fun `칸 크기를 모르면 0 으로 맞춘다`() {
+        val point = Ink.clampPoint(x = 5f, y = 5f, width = 0f, height = 0f)
+
+        assertEquals(0f, point.x, 0.001f)
+        assertEquals(0f, point.y, 0.001f)
+    }
 }

@@ -36,6 +36,10 @@ data class AppSettings(
     val geminiKey: String = "",
     /** 온디바이스 모델 파일(.task/.bin)의 폰 안 경로. 없으면 빈 값. */
     val onDeviceModelPath: String = "",
+    /**
+     * 홈 화면 위젯에 고정해 보여 줄 메모 ID. 비어 있으면 위젯이 가장 최근 메모를 보여 줍니다.
+     */
+    val widgetNoteId: String = "",
 ) {
     val geminiReady: Boolean get() = geminiKey.isNotBlank()
     val onDeviceReady: Boolean get() = onDeviceModelPath.isNotBlank()
@@ -51,6 +55,7 @@ class SettingsStore(context: Context) {
         theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.LIGHT,
         geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
         onDeviceModelPath = prefs.getString(KEY_ON_DEVICE, "").orEmpty(),
+        widgetNoteId = prefs.getString(KEY_WIDGET_NOTE, "").orEmpty(),
     )
 
     fun save(settings: AppSettings) {
@@ -59,6 +64,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_THEME, settings.theme.name)
             .putString(KEY_GEMINI, settings.geminiKey)
             .putString(KEY_ON_DEVICE, settings.onDeviceModelPath)
+            .putString(KEY_WIDGET_NOTE, settings.widgetNoteId)
             .apply()
     }
 
@@ -78,5 +84,6 @@ class SettingsStore(context: Context) {
         const val KEY_THEME = "theme"
         const val KEY_GEMINI = "gemini_key"
         const val KEY_ON_DEVICE = "on_device_model"
+        const val KEY_WIDGET_NOTE = "widget_note"
     }
 }

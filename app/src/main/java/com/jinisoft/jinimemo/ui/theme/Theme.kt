@@ -32,24 +32,28 @@ private val LightColors = lightColorScheme(
     outlineVariant = Color(0xFFE2D6C8),
 )
 
-/** 다크 테마. */
+/** 다크 테마. 어두운 바탕에서도 글자·카드가 또렷하게 보이도록 대비를 맞췄습니다. */
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFE3C4A8),
-    onPrimary = Color(0xFF402A1E),
-    primaryContainer = Color(0xFF573C2C),
-    onPrimaryContainer = Color(0xFFF6E3D1),
-    secondary = Color(0xFFD5C2B0),
+    onPrimary = Color(0xFF3B2618),
+    primaryContainer = Color(0xFF5C4030),
+    onPrimaryContainer = Color(0xFFF8E7D5),
+    secondary = Color(0xFFD8C3B0),
     onSecondary = Color(0xFF3A2B20),
-    secondaryContainer = Color(0xFF51423A),
-    onSecondaryContainer = Color(0xFFF2E0D0),
-    background = Color(0xFF171310),
-    onBackground = Color(0xFFEDE2D8),
-    surface = Color(0xFF1E1915),
-    onSurface = Color(0xFFEDE2D8),
-    surfaceVariant = Color(0xFF4B4038),
-    onSurfaceVariant = Color(0xFFD3C4B6),
-    outline = Color(0xFF9C8F83),
-    outlineVariant = Color(0xFF4B4038),
+    secondaryContainer = Color(0xFF4C3E35),
+    onSecondaryContainer = Color(0xFFF6E7D8),
+    background = Color(0xFF12100E),
+    onBackground = Color(0xFFF1E7DD),
+    surface = Color(0xFF1B1815),
+    onSurface = Color(0xFFF1E7DD),
+    // 카드·입력 칸이 배경과 구분되도록 배경보다 두 단계 밝은 갈색 회색
+    surfaceVariant = Color(0xFF332D27),
+    onSurfaceVariant = Color(0xFFD6C8BA),
+    surfaceContainer = Color(0xFF1B1815),
+    surfaceContainerHigh = Color(0xFF262119),
+    surfaceContainerHighest = Color(0xFF332D27),
+    outline = Color(0xFF9A8C7F),
+    outlineVariant = Color(0xFF443C34),
 )
 
 /** 종이 테마: 따뜻한 미색 종이, 갈색 잉크. */

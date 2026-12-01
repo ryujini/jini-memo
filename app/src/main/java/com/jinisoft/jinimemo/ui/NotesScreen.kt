@@ -1,7 +1,7 @@
 package com.jinisoft.jinimemo.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -32,6 +31,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,8 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -70,11 +70,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jinisoft.jinimemo.ai.ImageStore
 import com.jinisoft.jinimemo.data.InkPoint
 import com.jinisoft.jinimemo.data.InkStroke
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
+import com.jinisoft.jinimemo.media.AttachmentStore
 
 /**
  * 메모 화면.
@@ -98,8 +98,9 @@ fun NotesScreen(
     onContentChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onToggleSpeak: () -> Unit,
-    onPickImage: () -> Unit,
-    onRemoveImage: () -> Unit,
+    onPickMedia: () -> Unit,
+    onRemoveAttachment: (Int) -> Unit,
+    onSetWidgetNote: (String?) -> Unit,
     onRequestLock: (String) -> Unit,
     onRequestUnlock: (String) -> Unit,
     onSummarize: (String) -> Unit,
@@ -114,7 +115,6 @@ fun NotesScreen(
     onClearInk: () -> Unit,
     onConvertSelection: () -> Unit,
     onClearSelection: () -> Unit,
-    onReadAllInk: () -> Unit,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -175,23 +175,24 @@ fun NotesScreen(
                         }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                             DropdownMenuItem(
-                                text = { Text(if (state.image.isBlank()) "사진 붙이기" else "사진 바꾸기") },
+                                text = { Text("사진·비디오") },
+                                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                 onClick = {
                                     moreOpen = false
-                                    onPickImage()
+                                    onPickMedia()
                                 },
                             )
-                            if (state.image.isNotBlank()) {
-                                DropdownMenuItem(
-                                    text = { Text("사진 지우기") },
-                                    onClick = {
-                                        moreOpen = false
-                                        onRemoveImage()
-                                    },
-                                )
-                            }
                             val current = state.notes.firstOrNull { it.id == state.selectedId }
                             if (current != null) {
+                                val pinned = state.widgetNoteId == current.id
+                                DropdownMenuItem(
+                                    text = { Text(if (pinned) "위젯 고정 해제" else "위젯에 이 메모 고정") },
+                                    leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+                                    onClick = {
+                                        moreOpen = false
+                                        onSetWidgetNote(if (pinned) null else current.id)
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text(if (current.isLocked) "암호 잠금 해제" else "암호 잠금") },
                                     onClick = {
@@ -229,7 +230,8 @@ fun NotesScreen(
                 onClearInk = onClearInk,
                 onConvertSelection = onConvertSelection,
                 onClearSelection = onClearSelection,
-                onReadAllInk = onReadAllInk,
+                onPickMedia = onPickMedia,
+                onRemoveAttachment = onRemoveAttachment,
             )
 
             if (state.panelOpen) {
@@ -311,14 +313,31 @@ private fun NoteEditor(
     onClearInk: () -> Unit,
     onConvertSelection: () -> Unit,
     onClearSelection: () -> Unit,
-    onReadAllInk: () -> Unit,
+    onPickMedia: () -> Unit,
+    onRemoveAttachment: (Int) -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    var playerIndex by remember { mutableStateOf<Int?>(null) }
 
     // 잠긴 메모는 내용을 가리고, 목록에서 암호를 넣어야 볼 수 있게 합니다.
     if (!state.currentReadable) {
         LockedNoteNotice()
         return
+    }
+
+    fun openAttachment(index: Int) {
+        val item = state.attachments.getOrNull(index) ?: return
+        if (item.isVideo) {
+            if (AttachmentStore.videoFile(context, item) == null) {
+                Toast.makeText(context, "이 폰에 동영상 파일이 없습니다.", Toast.LENGTH_SHORT).show()
+            } else {
+                playerIndex = index
+            }
+        } else {
+            viewerIndex = index
+        }
     }
 
     Column(
@@ -365,21 +384,38 @@ private fun NoteEditor(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        // 붙인 사진·동영상: 누르면 크게 보기(동영상은 재생), 꾹 누르면 메뉴.
+        if (state.attachments.isNotEmpty()) {
+            AttachmentStrip(
+                items = state.attachments,
+                onAdd = onPickMedia,
+                onOpen = { index -> openAttachment(index) },
+                onDelete = onRemoveAttachment,
+                onCopy = { index ->
+                    val item = state.attachments.getOrNull(index)
+                    if (item != null) {
+                        val copied = if (item.isVideo) {
+                            AttachmentStore.copyVideoToClipboard(context, item)
+                        } else {
+                            AttachmentStore.copyPhotoToClipboard(context, item)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (copied) "복사했습니다. 다른 앱에 붙여넣으세요." else "복사하지 못했습니다.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onShare = { index ->
+                    val item = state.attachments.getOrNull(index)
+                    if (item != null && !AttachmentStore.share(context, item)) {
+                        Toast.makeText(context, "공유할 수 있는 앱을 찾지 못했습니다.", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
+
         if (state.editorMode == EditorMode.TEXT) {
-            if (state.image.isNotBlank()) {
-                val bitmap = remember(state.image) { ImageStore.toBitmap(state.image) }
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "메모에 붙인 사진",
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 190.dp)
-                            .padding(top = 8.dp),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    )
-                }
-            }
             TextField(
                 value = state.content,
                 onValueChange = onContentChange,
@@ -446,16 +482,30 @@ private fun NoteEditor(
                 width = state.inkWidth,
                 hasStrokes = state.strokes.isNotEmpty(),
                 hasSelection = state.selectedStrokes.isNotEmpty(),
+                selectedCount = state.selectedStrokes.size,
                 busy = state.busyLabel != null,
                 onTool = onInkTool,
                 onColor = onInkColor,
                 onWidth = onInkWidth,
                 onUndo = onUndoInk,
                 onClear = onClearInk,
-                onReadAll = onReadAllInk,
                 onConvertSelection = onConvertSelection,
                 onClearSelection = onClearSelection,
             )
+        }
+
+        // 크게 보기(사진) / 재생(동영상)
+        viewerIndex?.let { index ->
+            state.attachments.getOrNull(index)?.let { item ->
+                PhotoViewerDialog(item = item, onDismiss = { viewerIndex = null })
+            }
+        }
+        playerIndex?.let { index ->
+            state.attachments.getOrNull(index)?.let { item ->
+                AttachmentStore.videoFile(context, item)?.let { file ->
+                    VideoPlayerDialog(item = item, file = file, onDismiss = { playerIndex = null })
+                }
+            }
         }
     }
 }
@@ -670,6 +720,9 @@ private fun NoteRow(
                     }
                     if (note.image.isNotBlank()) {
                         Text(" 🖼", fontSize = 12.sp)
+                    }
+                    if (note.hasVideo) {
+                        Text(" 🎬", fontSize = 12.sp)
                     }
                 }
                 val preview = NoteText.preview(note)

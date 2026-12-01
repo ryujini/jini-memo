@@ -1,5 +1,7 @@
 package com.jinisoft.jinimemo.ui
 
+import com.jinisoft.jinimemo.data.MediaItem
+import com.jinisoft.jinimemo.data.MediaType
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.sync.SyncState
 import org.junit.Assert.assertEquals
@@ -103,5 +105,32 @@ class NotesUiStateTest {
 
         val unlocked = locked.copy(unlockedIds = setOf("9"))
         assertTrue(unlocked.currentReadable)
+    }
+
+    @Test
+    fun `붙인 사진과 동영상을 상태에서 구분한다`() {
+        val empty = NotesUiState(notes = notes)
+        assertFalse(empty.hasAttachments)
+        assertFalse(empty.hasVideoAttachment)
+
+        val withPhoto = empty.copy(
+            attachments = listOf(MediaItem(MediaType.PHOTO, base64 = "abc")),
+        )
+        assertTrue(withPhoto.hasAttachments)
+        assertFalse(withPhoto.hasVideoAttachment)
+
+        val withVideo = empty.copy(
+            attachments = listOf(MediaItem(MediaType.VIDEO, file = "v_1.mp4")),
+        )
+        assertTrue(withVideo.hasAttachments)
+        assertTrue(withVideo.hasVideoAttachment)
+    }
+
+    @Test
+    fun `위젯에 고정한 메모를 상태에 담는다`() {
+        assertEquals("", NotesUiState().widgetNoteId)
+
+        val pinned = NotesUiState(widgetNoteId = "1")
+        assertEquals("1", pinned.widgetNoteId)
     }
 }

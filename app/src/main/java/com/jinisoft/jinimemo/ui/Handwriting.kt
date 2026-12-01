@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -29,6 +35,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -37,6 +45,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +62,7 @@ import kotlin.math.max
  *
  * 획은 화면 크기와 상관없이 dp 좌표로 저장해, 다른 폰에서 열어도 같은 자리에 그려집니다.
  * 올가미로 감싼 획은 [selected] 로 표시되고, [onLasso] 로 선택 결과를 알려 줍니다.
+ * 다크 모드에서는 어두운 잉크를 밝게 그려 배경에 묻히지 않게 합니다.
  */
 @Composable
 fun HandwritingCanvas(
@@ -77,34 +87,54 @@ fun HandwritingCanvas(
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     val selectedGlow = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
     val lassoColor = MaterialTheme.colorScheme.primary
+    val darkPaper = paper.luminance() < 0.45f
+
+    val boxShape = RoundedCornerShape(14.dp)
 
     Canvas(
         modifier
             .fillMaxSize()
+            // 손글씨 칸 밖으로 선이 삐져나가지 않게 칸 모양대로 잘라 냅니다.
+            .clip(boxShape)
+            .clipToBounds()
             .background(paper)
-            .border(1.dp, lineColor, RoundedCornerShape(14.dp))
+            .border(1.dp, lineColor, boxShape)
             .pointerInput(tool, color, width) {
+                // 손가락이 칸 밖으로 나가도 좌표를 칸 안으로 당겨 그립니다.
+                fun clampToCanvas(position: Offset): Offset {
+                    val widthDp = if (size.width > 0) size.width / density.density else 0f
+                    val heightDp = if (size.height > 0) size.height / density.density else 0f
+                    val point = Ink.clampPoint(
+                        x = position.x / density.density,
+                        y = position.y / density.density,
+                        width = widthDp,
+                        height = heightDp,
+                    )
+                    return Offset(point.x * density.density, point.y * density.density)
+                }
+
                 detectDragGestures(
                     onDragStart = { start ->
+                        val point = clampToCanvas(start)
                         erased = emptySet()
                         when (tool) {
                             InkTool.LASSO -> {
-                                lassoPoints = listOf(start)
+                                lassoPoints = listOf(point)
                                 livePoints = emptyList()
                             }
                             InkTool.ERASER -> {
-                                eraserAt = start
+                                eraserAt = point
                                 livePoints = emptyList()
                             }
                             else -> {
-                                livePoints = listOf(start)
+                                livePoints = listOf(point)
                                 lassoPoints = emptyList()
                             }
                         }
                     },
                     onDrag = { change, _ ->
                         change.consume()
-                        val point = change.position
+                        val point = clampToCanvas(change.position)
                         when (tool) {
                             InkTool.LASSO -> lassoPoints = lassoPoints + point
                             InkTool.ERASER -> {
@@ -163,7 +193,7 @@ fun HandwritingCanvas(
             if (index in selected) {
                 drawStroke(stroke, density.density, overrideColor = selectedGlow, extraWidth = 8f)
             }
-            drawStroke(stroke, density.density)
+            drawStroke(stroke, density.density, darkPaper = darkPaper)
         }
 
         if (livePoints.size >= 2) {
@@ -173,7 +203,7 @@ fun HandwritingCanvas(
                 width = width,
                 highlighter = tool == InkTool.HIGHLIGHTER,
             )
-            drawStroke(live, density.density)
+            drawStroke(live, density.density, darkPaper = darkPaper)
         }
 
         lassoPoints.toList().takeIf { it.size >= 2 }?.let { points ->
@@ -210,6 +240,7 @@ private fun DrawScope.drawStroke(
     density: Float,
     overrideColor: Color? = null,
     extraWidth: Float = 0f,
+    darkPaper: Boolean = false,
 ) {
     if (stroke.points.size < 2) return
     val path = Path()
@@ -230,7 +261,8 @@ private fun DrawScope.drawStroke(
     }
     path.lineTo(previousX, previousY)
 
-    val base = Color(stroke.color)
+    // 다크 모드에서는 어두운 잉크가 배경에 묻히므로 밝은 잉크로 바꿔 그립니다.
+    val base = Color(Ink.displayColor(stroke.color, darkPaper))
     val strokeColor = when {
         overrideColor != null -> overrideColor
         stroke.highlighter -> base.copy(alpha = 0.38f)
@@ -248,7 +280,10 @@ private fun DrawScope.drawStroke(
     )
 }
 
-/** 손글씨 도구 막대. 펜 색·굵기, 올가미, 지우개, 되돌리기, 전체 지우기, 글자 읽기. */
+/**
+ * 손글씨 도구 막대. 펜 색·굵기, 형광펜, 올가미, 지우개, 되돌리기, 전체 지우기.
+ * 올가미로 고른 획이 있으면 위에 선택 바(선택 해제 · 텍스트로 변환)가 함께 뜹니다.
+ */
 @Composable
 fun InkToolbar(
     tool: InkTool,
@@ -256,16 +291,18 @@ fun InkToolbar(
     width: Float,
     hasStrokes: Boolean,
     hasSelection: Boolean,
+    selectedCount: Int,
     busy: Boolean,
     onTool: (InkTool) -> Unit,
     onColor: (Int) -> Unit,
     onWidth: (Float) -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
-    onReadAll: () -> Unit,
     onConvertSelection: () -> Unit,
     onClearSelection: () -> Unit,
 ) {
+    val darkPaper = MaterialTheme.colorScheme.surface.luminance() < 0.45f
+
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -273,17 +310,46 @@ fun InkToolbar(
         if (hasSelection) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
-                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onClearSelection) { Text("선택 해제") }
-                    FilledTonalButton(onClick = onConvertSelection, enabled = !busy) {
-                        Text(if (busy) "읽는 중…" else "텍스트로 변환")
+                    Text(
+                        if (selectedCount > 0) "손글씨 ${selectedCount}개 선택" else "손글씨 선택",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = onClearSelection,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text("선택 해제", fontSize = 12.sp)
+                    }
+                    FilledTonalButton(
+                        onClick = onConvertSelection,
+                        enabled = !busy,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (busy) "읽는 중…" else "텍스트로 변환", fontSize = 12.sp)
                     }
                 }
             }
@@ -292,7 +358,7 @@ fun InkToolbar(
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             ToolChip("✏️", "펜", tool == InkTool.PEN) { onTool(InkTool.PEN) }
             ToolChip("🖍", "형광펜", tool == InkTool.HIGHLIGHTER) { onTool(InkTool.HIGHLIGHTER) }
@@ -300,7 +366,19 @@ fun InkToolbar(
             ToolChip("🧽", "지우개", tool == InkTool.ERASER) { onTool(InkTool.ERASER) }
             Spacer(Modifier.weight(1f))
             ToolChip("↩️", "되돌리기", false, enabled = hasStrokes) { onUndo() }
-            TextButton(onClick = onClear, enabled = hasStrokes) { Text("전체 지우기") }
+            TextButton(
+                onClick = onClear,
+                enabled = hasStrokes,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.size(3.dp))
+                Text("전체 지우기", fontSize = 11.sp)
+            }
         }
 
         if (tool == InkTool.PEN || tool == InkTool.HIGHLIGHTER) {
@@ -313,20 +391,17 @@ fun InkToolbar(
                 val inkBlue = 0xFF1A4FBF.toInt()
                 val inkRed = 0xFFB3261E.toInt()
                 val inkGreen = 0xFF2E7D32.toInt()
-                ColorDot(Color(inkBrown), color == inkBrown) { onColor(inkBrown) }
-                ColorDot(Color(inkBlue), color == inkBlue) { onColor(inkBlue) }
-                ColorDot(Color(inkRed), color == inkRed) { onColor(inkRed) }
-                ColorDot(Color(inkGreen), color == inkGreen) { onColor(inkGreen) }
+                // 다크 모드에서는 종이에 그려질 색(밝게 보정한 색)으로 미리 보여 줍니다.
+                fun swatch(ink: Int) = Color(Ink.displayColor(ink, darkPaper))
+                ColorDot(swatch(inkBrown), color == inkBrown) { onColor(inkBrown) }
+                ColorDot(swatch(inkBlue), color == inkBlue) { onColor(inkBlue) }
+                ColorDot(swatch(inkRed), color == inkRed) { onColor(inkRed) }
+                ColorDot(swatch(inkGreen), color == inkGreen) { onColor(inkGreen) }
                 ColorDot(Color(Ink.HIGHLIGHTER_COLOR), color == Ink.HIGHLIGHTER_COLOR) { onColor(Ink.HIGHLIGHTER_COLOR) }
                 Spacer(Modifier.weight(1f))
                 WidthDot(2f, width) { onWidth(2f) }
                 WidthDot(3.5f, width) { onWidth(3.5f) }
                 WidthDot(6f, width) { onWidth(6f) }
-                if (tool == InkTool.PEN) {
-                    TextButton(onClick = onReadAll, enabled = hasStrokes && !busy) {
-                        Text(if (busy) "읽는 중…" else "글자로 읽기")
-                    }
-                }
             }
         } else if (tool == InkTool.LASSO) {
             Text(
@@ -358,9 +433,9 @@ private fun ToolChip(
         modifier = Modifier
             .clickable(enabled = enabled, onClick = onClick)
             .background(background, RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
     ) {
-        Text(emoji, fontSize = 20.sp)
+        Text(emoji, fontSize = 19.sp)
         Text(
             label,
             fontSize = 10.sp,

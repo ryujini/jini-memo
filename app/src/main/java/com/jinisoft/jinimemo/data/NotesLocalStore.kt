@@ -13,6 +13,7 @@ import android.database.sqlite.SQLiteOpenHelper
  * 로그인하면 [com.jinisoft.jinimemo.sync.DriveNotesSync] 가 이 DB 와 드라이브를 맞춰 줍니다.
  *
  * v1.1.0 에서 손글씨·검색 글자·사진·잠금 칸이 늘었습니다(DB 버전 1 → 2).
+ * v1.1.3 에서 사진 여러 장·동영상 첨부(`media`) 칸이 늘었습니다(DB 버전 2 → 3).
  * 예전 앱에서 쓰던 메모는 그대로 두고 칸만 더합니다.
  */
 class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -28,6 +29,7 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
                 $OCR_TEXT TEXT NOT NULL DEFAULT '',
                 $IMAGE TEXT NOT NULL DEFAULT '',
                 $IMAGE_TEXT TEXT NOT NULL DEFAULT '',
+                $MEDIA TEXT NOT NULL DEFAULT '',
                 $LOCKED INTEGER NOT NULL DEFAULT 0,
                 $PIN_HASH TEXT NOT NULL DEFAULT '',
                 $UPDATED_AT INTEGER NOT NULL DEFAULT 0,
@@ -46,6 +48,9 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN $IMAGE_TEXT TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN $LOCKED INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE $TABLE ADD COLUMN $PIN_HASH TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE $TABLE ADD COLUMN $MEDIA TEXT NOT NULL DEFAULT ''")
         }
     }
 
@@ -93,6 +98,7 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         put(OCR_TEXT, ocrText)
         put(IMAGE, image)
         put(IMAGE_TEXT, imageText)
+        put(MEDIA, media)
         put(LOCKED, if (locked) 1 else 0)
         put(PIN_HASH, pinHash)
         put(UPDATED_AT, updatedAt)
@@ -111,6 +117,7 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         ocrText = getString(getColumnIndexOrThrow(OCR_TEXT)),
         image = getString(getColumnIndexOrThrow(IMAGE)),
         imageText = getString(getColumnIndexOrThrow(IMAGE_TEXT)),
+        media = getString(getColumnIndexOrThrow(MEDIA)),
         locked = getInt(getColumnIndexOrThrow(LOCKED)) != 0,
         pinHash = getString(getColumnIndexOrThrow(PIN_HASH)),
         updatedAt = getLong(getColumnIndexOrThrow(UPDATED_AT)),
@@ -119,7 +126,7 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
 
     private companion object {
         const val DB_NAME = "jinimemo.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
         const val TABLE = "notes"
         const val ID = "id"
         const val TITLE = "title"
@@ -128,10 +135,14 @@ class NotesLocalStore(context: Context) : SQLiteOpenHelper(context, DB_NAME, nul
         const val OCR_TEXT = "ocr_text"
         const val IMAGE = "image"
         const val IMAGE_TEXT = "image_text"
+        const val MEDIA = "media"
         const val LOCKED = "locked"
         const val PIN_HASH = "pin_hash"
         const val UPDATED_AT = "updated_at"
         const val DELETED = "deleted"
-        val COLUMNS = arrayOf(ID, TITLE, CONTENT, INK, OCR_TEXT, IMAGE, IMAGE_TEXT, LOCKED, PIN_HASH, UPDATED_AT, DELETED)
+        val COLUMNS = arrayOf(
+            ID, TITLE, CONTENT, INK, OCR_TEXT, IMAGE, IMAGE_TEXT, MEDIA,
+            LOCKED, PIN_HASH, UPDATED_AT, DELETED,
+        )
     }
 }

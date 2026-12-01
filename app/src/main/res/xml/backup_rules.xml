@@ -3,5 +3,8 @@
   폰 자동 백업(Android 11 이하)에서 온디바이스 AI 모델(수백 MB)은 빼고 메모만 백업합니다.
 -->
 <full-backup-content>
+    <!-- 내려받은 AI 모델(수백 MB)과 붙인 동영상은 백업하지 않습니다. 메모 글·사진은 그대로 백업됩니다. -->
     <exclude domain="file" path="ondevice" />
+    <exclude domain="file" path="models" />
+    <exclude domain="file" path="media" />
 </full-backup-content>
