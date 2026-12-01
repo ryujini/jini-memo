@@ -301,16 +301,28 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 목록에서 꾹 눌러 지우기. */
     fun deleteNote(id: String) {
         val current = _state.value
-        if (id == current.selectedId) flush()
-        val note = current.notes.firstOrNull { it.id == id } ?: return
-        val now = System.currentTimeMillis()
-        val deleted = note.copy(updatedAt = now, deleted = true)
+        val wasSelected = id == current.selectedId
+        val note = current.notes.firstOrNull { it.id == id }
+        if (note == null) {
+            // 아직 저장되지 않은 새 메모를 지우는 경우: 편집 화면만 비웁니다.
+            if (wasSelected) {
+                _state.update { it.copy(selectedId = null) }
+                newNote()
+            }
+            return
+        }
+        if (wasSelected) flush()
+        val deleted = note.copy(updatedAt = System.currentTimeMillis(), deleted = true)
         viewModelScope.launch {
             withContext(Dispatchers.IO) { store.upsert(deleted) }
+            // 지운 메모를 보고 있었다면 바로 새 메모를 열어 이어 쓸 수 있게 합니다.
+            if (wasSelected) {
+                _state.update { it.copy(selectedId = null) }
+                newNote()
+            }
             reload()
             _state.update { it.copy(message = "메모를 삭제했습니다.") }
             sync.publish()
-            if (_state.value.selectedId == null) newNote()
         }
     }
 
