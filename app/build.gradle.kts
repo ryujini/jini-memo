@@ -20,12 +20,17 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         // google-services.json 의 웹 클라이언트 ID 가 없을 때 쓰는 대비값.
         // (google-services 플러그인이 default_web_client_id 리소스를 만들어 주면 그 값이 우선입니다)
         buildConfigField("String", "WEB_CLIENT_ID", "\"${project.findProperty("jiniMemoWebClientId") ?: ""}\"")
+
+        // 폰에서 쓰는 CPU(arm)만 넣어 APK 를 가볍게 합니다. (x86 은 에뮬레이터 전용)
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -108,8 +113,17 @@ dependencies {
     // Google Drive REST v3 (appDataFolder) 호출
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Firebase Task 를 코루틴에서 await() 로 기다리기 위해 필요
+    // Firebase/ML Kit Task 를 코루틴에서 await() 로 기다리기 위해 필요
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.0")
+
+    // 손글씨 인식(ML Kit Digital Ink Recognition) — 한국어 모델은 처음 한 번만 내려받습니다.
+    implementation("com.google.mlkit:digital-ink-recognition:18.1.0")
+
+    // 사진 속 한국어 글자 인식 (모델은 Google Play 서비스가 필요할 때 내려받습니다)
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.0")
+
+    // 온디바이스 AI (MediaPipe LLM Inference). 모델 파일은 앱에 넣지 않고 설정에서 내려받습니다.
+    implementation("com.google.mediapipe:tasks-genai:0.10.24")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

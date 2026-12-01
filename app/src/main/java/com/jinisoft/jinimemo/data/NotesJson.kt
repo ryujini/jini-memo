@@ -15,11 +15,14 @@ data class NotesSnapshot(
  * 파일 하나에 메모 전체를 담아 두고, 메모마다 [Note.updatedAt] 으로 최신 것을 고릅니다.
  * 지운 메모도 `deleted: true` 로 남겨 두어 다른 폰에서도 삭제가 반영됩니다.
  *
+ * v1.1.0 에서 손글씨(`ink`), 검색용 글자(`ocrText`), 사진(`image`), 잠금(`locked`/`pinHash`)이
+ * 늘었습니다. 예전(v1) 파일을 읽어도 그대로 동작하고, 새 필드가 없으면 빈 값으로 채웁니다.
+ *
  * 안드로이드 클래스 없이 org.json 만 쓰므로 단위 테스트로 확인합니다.
  */
 object NotesJson {
 
-    const val VERSION = 1
+    const val VERSION = 2
     const val FILE_NAME = "jinimemo_notes.json"
 
     fun encode(notes: List<Note>, savedAt: Long = System.currentTimeMillis()): String {
@@ -30,6 +33,12 @@ object NotesJson {
                     put("id", note.id)
                     put("title", note.title)
                     put("content", note.content)
+                    if (note.ink.isNotBlank()) put("ink", note.ink)
+                    if (note.ocrText.isNotBlank()) put("ocrText", note.ocrText)
+                    if (note.image.isNotBlank()) put("image", note.image)
+                    if (note.imageText.isNotBlank()) put("imageText", note.imageText)
+                    if (note.locked) put("locked", true)
+                    if (note.pinHash.isNotBlank()) put("pinHash", note.pinHash)
                     put("updatedAt", note.updatedAt)
                     put("deleted", note.deleted)
                 }
@@ -56,6 +65,12 @@ object NotesJson {
                         id = id,
                         title = item.optString("title"),
                         content = item.optString("content"),
+                        ink = item.optString("ink"),
+                        ocrText = item.optString("ocrText"),
+                        image = item.optString("image"),
+                        imageText = item.optString("imageText"),
+                        locked = item.optBoolean("locked"),
+                        pinHash = item.optString("pinHash"),
                         updatedAt = item.optLong("updatedAt"),
                         deleted = item.optBoolean("deleted"),
                     )

@@ -3,18 +3,35 @@ package com.jinisoft.jinimemo.ui
 import android.app.Activity
 import android.app.Application
 import android.content.IntentSender
+import android.net.Uri
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jinisoft.jinimemo.ai.GeminiClient
+import com.jinisoft.jinimemo.ai.ImageStore
+import com.jinisoft.jinimemo.ai.InkImage
+import com.jinisoft.jinimemo.ai.OfflineText
+import com.jinisoft.jinimemo.ai.OnDeviceLlm
+import com.jinisoft.jinimemo.ai.Summarizer
 import com.jinisoft.jinimemo.auth.DriveConsentRequired
 import com.jinisoft.jinimemo.auth.GoogleAuth
+import com.jinisoft.jinimemo.data.Ink
+import com.jinisoft.jinimemo.data.InkStroke
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.data.NotesLocalStore
+import com.jinisoft.jinimemo.data.Pin
 import com.jinisoft.jinimemo.drive.DriveClient
+import com.jinisoft.jinimemo.settings.AiModel
+import com.jinisoft.jinimemo.settings.AppSettings
+import com.jinisoft.jinimemo.settings.SettingsStore
+import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.DriveNotesSync
 import com.jinisoft.jinimemo.sync.SyncState
+import com.jinisoft.jinimemo.tts.NoteTts
+import com.jinisoft.jinimemo.update.ModelDownloader
+import com.jinisoft.jinimemo.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -25,6 +42,50 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+/** 편집 화면에서 글을 쓰는지, 손으로 쓰는지. */
+enum class EditorMode { TEXT, INK }
+
+/** 손글씨 도구. */
+enum class InkTool { PEN, HIGHLIGHTER, ERASER, LASSO }
+
+/** 목록에서 꾹 눌러 암호를 걸 때 / 풀 때 / 잠긴 메모를 열 때. */
+enum class PinMode { LOCK, UNLOCK, OPEN }
+
+data class PinPrompt(
+    val noteId: String,
+    val mode: PinMode,
+    val title: String = "",
+    val error: String? = null,
+)
+
+/** AI 요약 팝업. */
+data class SummaryDialog(
+    val noteId: String,
+    val loading: Boolean = true,
+    val engine: String = "",
+    val text: String? = null,
+    val error: String? = null,
+)
+
+/** 손글씨·사진 글자 읽기 팝업. */
+data class OcrDialog(
+    val noteId: String,
+    val loading: Boolean = true,
+    val source: String = "",
+    val text: String? = null,
+    val error: String? = null,
+)
+
+/** 최신 버전 확인 결과. */
+data class UpdateUi(
+    val checking: Boolean = false,
+    val checked: Boolean = false,
+    val info: UpdateChecker.Info? = null,
+    val error: String? = null,
+    val latest: Boolean = false,
+    val starting: Boolean = false,
+)
 
 /** 화면이 그리는 데 필요한 모든 상태. */
 data class NotesUiState(
@@ -42,6 +103,43 @@ data class NotesUiState(
     val message: String? = null,
     /** 드라이브 동의 화면을 띄워야 할 때 채워집니다. */
     val pendingConsent: IntentSender? = null,
+
+    // -- 손글씨 ----------------------------------------------------------
+    val editorMode: EditorMode = EditorMode.TEXT,
+    val strokes: List<InkStroke> = emptyList(),
+    val selectedStrokes: Set<Int> = emptySet(),
+    val inkTool: InkTool = InkTool.PEN,
+    val inkColor: Int = Ink.DEFAULT_COLOR,
+    val inkWidth: Float = Ink.DEFAULT_WIDTH_DP,
+    val ocrText: String = "",
+
+    // -- 사진 ------------------------------------------------------------
+    val image: String = "",
+    val imageText: String = "",
+
+    // -- 잠금 ------------------------------------------------------------
+    val locked: Boolean = false,
+    val pinHash: String = "",
+    val unlockedIds: Set<String> = emptySet(),
+    val pinPrompt: PinPrompt? = null,
+
+    // -- AI · 설정 · 업데이트 --------------------------------------------
+    val aiModel: AiModel = AiModel.BASIC,
+    val theme: ThemeMode = ThemeMode.LIGHT,
+    val geminiKeySet: Boolean = false,
+    val onDeviceModelPath: String = "",
+    val onDeviceBytes: Long = 0L,
+    val downloadingModel: Boolean = false,
+    val modelProgress: String? = null,
+    val summary: SummaryDialog? = null,
+    val ocrDialog: OcrDialog? = null,
+    val update: UpdateUi = UpdateUi(),
+
+    // -- 읽어 주기 -------------------------------------------------------
+    val ttsSpeaking: Boolean = false,
+    val ttsVoice: String? = null,
+
+    val busyLabel: String? = null,
 ) {
     /** 목록에 보여 줄 메모(지운 것 제외, 검색어로 거른 것). */
     val visibleNotes: List<Note> get() = NoteText.filter(notes, query)
@@ -54,6 +152,15 @@ data class NotesUiState(
     /** 다른 폰과 연결되어 있는지. */
     val synced: Boolean get() = accountEmail != null
 
+    /** 지금 메모에 암호가 걸려 있는지. */
+    val currentLocked: Boolean get() = Pin.isLocked(locked, pinHash)
+
+    /** 지금 메모가 이번에 풀렸는지(잠겨 있어도 내용을 보여 줄 수 있는지). */
+    val currentReadable: Boolean
+        get() = !currentLocked || selectedId == null || selectedId in unlockedIds
+
+    val hasHandwriting: Boolean get() = strokes.isNotEmpty()
+
     val syncLabel: String
         get() = when {
             accountEmail == null -> "이 폰에만 저장"
@@ -62,35 +169,62 @@ data class NotesUiState(
             syncState == SyncState.SYNCED -> "내 드라이브와 동기화됨"
             else -> "드라이브 연결됨"
         }
+
+    val updateLabel: String
+        get() = when {
+            update.checking -> "확인 중…"
+            update.error != null -> "확인 실패"
+            update.latest -> "최신 버전입니다"
+            update.checked && update.info != null -> "새 버전 v${update.info.version}"
+            else -> "아직 확인하지 않음"
+        }
 }
 
 /**
- * 메모 화면의 상태와 저장·동기화를 맡습니다.
+ * 메모 화면의 상태와 저장·동기화·손글씨·AI·읽어 주기를 맡습니다.
  *
  * - 글자를 치면 0.4초 뒤에 자동 저장합니다(폰 DB). 로그인했다면 잠시 뒤 드라이브에도 올립니다.
+ * - 손글씨는 획을 그을 때마다 저장하고, 잠시 멈추면 글자로 읽어 검색에 쓰이게 합니다.
  * - 화면을 벗어날 때는 [flush] 로 바로 저장합니다.
- * - 로그인하지 않으면 폰 DB 에만 남습니다.
  */
 class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = NotesLocalStore(app)
+    private val settingsStore = SettingsStore(app)
     private val googleAuth = GoogleAuth(app)
     private val _state = MutableStateFlow(NotesUiState())
     val state: StateFlow<NotesUiState> = _state.asStateFlow()
 
     private var saveJob: Job? = null
+    private var inkOcrJob: Job? = null
+    private var settings: AppSettings = AppSettings()
+
+    private val tts = NoteTts(app) { speaking, voice, error ->
+        _state.update { it.copy(ttsSpeaking = speaking, ttsVoice = voice) }
+        if (error != null) _state.update { it.copy(message = error) }
+    }
 
     private val sync = DriveNotesSync(
         store = store,
         drive = DriveClient(tokenProvider = { forceRefresh -> googleAuth.currentToken(forceRefresh) }),
-        onLocalChanged = { reload(keepSelection = true) },
+        onLocalChanged = { reload() },
         onState = { syncState, message ->
             _state.update { it.copy(syncState = syncState, syncMessage = message) }
         },
     )
 
     init {
-        reload(keepSelection = true)
+        settings = settingsStore.load()
+        _state.update {
+            it.copy(
+                theme = settings.theme,
+                aiModel = settings.aiModel,
+                geminiKeySet = settings.geminiReady,
+                onDeviceModelPath = settings.onDeviceModelPath,
+                onDeviceBytes = ModelDownloader.installedBytes(app),
+            )
+        }
+        reload()
         googleAuth.currentUser?.let { user ->
             _state.update { it.copy(accountEmail = user.email) }
             viewModelScope.launch {
@@ -122,33 +256,36 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setQuery(query: String) = _state.update { it.copy(query = query) }
 
-    /** 목록에서 메모를 고르면 편집 화면으로 넘어가며 목록이 닫힙니다. */
+    /** 목록에서 메모를 고르면 편집 화면으로 넘어가며 목록이 닫힙니다. 잠긴 메모는 암호를 먼저 묻습니다. */
     fun selectNote(id: String) {
-        if (id == _state.value.selectedId) {
-            _state.update { it.copy(panelOpen = false) }
+        val note = _state.value.notes.firstOrNull { it.id == id } ?: return
+        if (note.isLocked && id !in _state.value.unlockedIds) {
+            _state.update { it.copy(pinPrompt = PinPrompt(noteId = id, mode = PinMode.OPEN, title = NoteText.displayTitle(note))) }
             return
         }
         flush()
-        val note = _state.value.notes.firstOrNull { it.id == id } ?: return
-        _state.update {
-            it.copy(
-                selectedId = note.id,
-                title = note.title,
-                content = note.content,
-                panelOpen = false,
-                savedAt = note.updatedAt.takeIf { time -> time > 0 },
-            )
-        }
+        _state.update { it.copy(panelOpen = false) }
+        applyNote(note)
     }
 
     /** 새 메모. 첫 글자를 칠 때 목록에 나타납니다. */
     fun newNote() {
         flush()
+        stopTts()
         _state.update {
             it.copy(
                 selectedId = UUID.randomUUID().toString(),
                 title = "",
                 content = "",
+                strokes = emptyList(),
+                selectedStrokes = emptySet(),
+                ocrText = "",
+                image = "",
+                imageText = "",
+                locked = false,
+                pinHash = "",
+                editorMode = EditorMode.TEXT,
+                inkTool = InkTool.PEN,
                 query = "",
                 panelOpen = false,
                 savedAt = null,
@@ -157,21 +294,23 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteSelected() {
+        val id = _state.value.selectedId ?: return
+        deleteNote(id)
+    }
+
+    /** 목록에서 꾹 눌러 지우기. */
+    fun deleteNote(id: String) {
         val current = _state.value
-        val id = current.selectedId
-        if (id != null && current.editingSaved) {
-            val now = System.currentTimeMillis()
-            val deleted = Note(id = id, title = current.title, content = current.content, updatedAt = now, deleted = true)
-            viewModelScope.launch {
-                withContext(Dispatchers.IO) { store.upsert(deleted) }
-                reload(keepSelection = false)
-                _state.update { it.copy(message = "메모를 삭제했습니다.") }
-                sync.publish()
-                // 삭제 뒤에도 바로 이어 쓸 수 있게 빈 새 메모를 열어 둡니다.
-                if (_state.value.selectedId == null) newNote()
-            }
-        } else {
-            reload(keepSelection = false)
+        if (id == current.selectedId) flush()
+        val note = current.notes.firstOrNull { it.id == id } ?: return
+        val now = System.currentTimeMillis()
+        val deleted = note.copy(updatedAt = now, deleted = true)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { store.upsert(deleted) }
+            reload()
+            _state.update { it.copy(message = "메모를 삭제했습니다.") }
+            sync.publish()
+            if (_state.value.selectedId == null) newNote()
         }
     }
 
@@ -185,6 +324,11 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     fun setContent(value: String) {
         _state.update { it.copy(content = value) }
         scheduleSave()
+    }
+
+    /** 글/손글씨 전환. 손글씨로 넘어가면 키보드를 닫습니다. */
+    fun setEditorMode(mode: EditorMode) {
+        _state.update { it.copy(editorMode = mode, selectedStrokes = emptySet()) }
     }
 
     /** 지금 글자를 그대로 저장합니다. 화면을 나갈 때 부릅니다. */
@@ -202,24 +346,599 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 지금 상태를 메모로 저장합니다(제목·본문·손글씨·사진·잠금). */
     private fun persist() {
+        viewModelScope.launch { persistNow() }
+    }
+
+    /** 저장이 끝날 때까지 기다리는 저장. 잠금·요약처럼 저장 순서가 중요한 곳에서 씁니다. */
+    private suspend fun persistNow() {
+        saveJob?.cancel()
+        saveJob = null
         val current = _state.value
         val id = current.selectedId ?: return
-        // 아직 아무것도 쓰지 않은 새 메모는 저장하지 않습니다(빈 메모가 쌓이지 않게).
-        if (current.title.isBlank() && current.content.isBlank() && !current.editingSaved) return
+        val inkJson = if (current.strokes.isEmpty()) "" else Ink.encode(current.strokes)
+        if (current.title.isBlank() && current.content.isBlank() && inkJson.isBlank() &&
+            current.ocrText.isBlank() && current.image.isBlank() && !current.editingSaved
+        ) {
+            return
+        }
 
         val note = Note(
             id = id,
             title = current.title,
             content = current.content,
+            ink = inkJson,
+            ocrText = current.ocrText,
+            image = current.image,
+            imageText = current.imageText,
+            locked = current.locked,
+            pinHash = current.pinHash,
             updatedAt = System.currentTimeMillis(),
         )
         _state.update { it.copy(savedAt = note.updatedAt) }
+        withContext(Dispatchers.IO) { store.upsert(note) }
+        val list = withContext(Dispatchers.IO) { store.loadVisible() }
+        _state.update { it.copy(notes = list) }
+        sync.publish()
+    }
+
+    // -- 손글씨 -----------------------------------------------------------
+
+    fun setInkTool(tool: InkTool) = _state.update {
+        it.copy(
+            inkTool = tool,
+            inkColor = when (tool) {
+                InkTool.HIGHLIGHTER -> Ink.HIGHLIGHTER_COLOR
+                else -> if (it.inkColor == Ink.HIGHLIGHTER_COLOR) Ink.DEFAULT_COLOR else it.inkColor
+            },
+            inkWidth = when (tool) {
+                InkTool.HIGHLIGHTER -> Ink.HIGHLIGHTER_WIDTH_DP
+                InkTool.PEN -> if (it.inkWidth > 8f) Ink.DEFAULT_WIDTH_DP else it.inkWidth
+                else -> it.inkWidth
+            },
+        )
+    }
+
+    fun setInkColor(color: Int) = _state.update { it.copy(inkColor = color) }
+
+    fun setInkWidth(width: Float) = _state.update { it.copy(inkWidth = width) }
+
+    /** 획 하나를 그었을 때. */
+    fun addStroke(stroke: InkStroke) {
+        if (!stroke.isDrawable) return
+        _state.update { it.copy(strokes = it.strokes + stroke, selectedStrokes = emptySet()) }
+        persist()
+        scheduleInkOcr()
+    }
+
+    /** 지우개가 지운 획들. */
+    fun eraseStrokes(indices: Set<Int>) {
+        if (indices.isEmpty()) return
+        _state.update { current ->
+            current.copy(
+                strokes = current.strokes.filterIndexed { index, _ -> index !in indices },
+                selectedStrokes = emptySet(),
+            )
+        }
+        persist()
+        scheduleInkOcr()
+    }
+
+    fun undoStroke() {
+        _state.update { it.copy(strokes = it.strokes.dropLast(1), selectedStrokes = emptySet()) }
+        persist()
+        scheduleInkOcr()
+    }
+
+    fun clearInk() {
+        _state.update { it.copy(strokes = emptyList(), selectedStrokes = emptySet(), ocrText = "") }
+        persist()
+    }
+
+    /** 올가미로 감싼 획을 고릅니다. */
+    fun selectWithLasso(points: List<com.jinisoft.jinimemo.data.InkPoint>) {
+        val picked = Ink.selected(_state.value.strokes, points)
+        _state.update { it.copy(selectedStrokes = picked) }
+        if (picked.isEmpty()) {
+            _state.update { it.copy(message = "올가미 안에 손글씨가 없습니다.") }
+        }
+    }
+
+    fun clearSelection() = _state.update { it.copy(selectedStrokes = emptySet()) }
+
+    /** 고른 손글씨를 글자로 바꿉니다(수동 실행: 결과 창을 띄웁니다). */
+    fun convertSelection() {
+        val current = _state.value
+        val strokes = current.selectedStrokes.sorted().mapNotNull { current.strokes.getOrNull(it) }
+        if (strokes.isEmpty()) {
+            _state.update { it.copy(message = "먼저 올가미로 손글씨를 골라 주세요.") }
+            return
+        }
+        recognizeInk(strokes, showDialog = true)
+    }
+
+    /** 손글씨 전체를 글자로 읽습니다(수동 실행). */
+    fun readAllHandwriting() {
+        val strokes = _state.value.strokes
+        if (strokes.isEmpty()) {
+            _state.update { it.copy(message = "손글씨가 없습니다.") }
+            return
+        }
+        recognizeInk(strokes, showDialog = true)
+    }
+
+    private fun scheduleInkOcr() {
+        inkOcrJob?.cancel()
+        inkOcrJob = viewModelScope.launch {
+            delay(INK_OCR_DELAY_MS)
+            val current = _state.value
+            if (current.strokes.isEmpty() || current.currentLocked) return@launch
+            if (current.selectedId == null) return@launch
+            recognizeInk(current.strokes, showDialog = false)
+        }
+    }
+
+    /** 고른 손글씨를 AI 로 글자로 바꿉니다. 설정에 따라 Gemini 또는 폰 안 ML Kit 을 씁니다. */
+    private fun recognizeInk(strokes: List<InkStroke>, showDialog: Boolean) {
+        val current = _state.value
+        val noteId = current.selectedId ?: return
+        if (showDialog) {
+            _state.update {
+                it.copy(ocrDialog = OcrDialog(noteId = noteId, loading = true, source = "손글씨"))
+            }
+        } else {
+            _state.update { it.copy(busyLabel = "손글씨를 글자로 읽는 중…") }
+        }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.upsert(note) }
-            val list = withContext(Dispatchers.IO) { store.loadVisible() }
-            _state.update { it.copy(notes = list) }
-            sync.publish()
+            val useGemini = current.aiModel == AiModel.GEMINI && settings.geminiReady
+            var result = AiAnswer(null, null)
+            if (useGemini) {
+                val bitmap = withContext(Dispatchers.Default) { InkImage.render(strokes) }
+                if (bitmap == null) {
+                    result = AiAnswer(null, "손글씨 그림을 만들지 못했습니다.")
+                } else {
+                    val png = InkImage.toPng(bitmap)
+                    val answer = GeminiClient.readInk(settings.geminiKey, png)
+                    result = AiAnswer(answer.text, answer.error)
+                }
+            } else {
+                val answer = OfflineText.readHandwriting(getApplication(), strokes) { status ->
+                    if (showDialog) {
+                        _state.update { s -> s.copy(ocrDialog = s.ocrDialog?.copy(source = status)) }
+                    } else {
+                        _state.update { it.copy(busyLabel = status) }
+                    }
+                }
+                result = AiAnswer(answer.text, answer.error)
+            }
+            _state.update { it.copy(busyLabel = null) }
+
+            val text = result.text
+            if (!text.isNullOrBlank()) {
+                if (_state.value.selectedId == noteId) {
+                    _state.update { it.copy(ocrText = mergeOcr(it.ocrText, text)) }
+                    persist()
+                } else {
+                    updateNote(noteId) { note -> note.copy(ocrText = mergeOcr(note.ocrText, text)) }
+                }
+            }
+            if (showDialog) {
+                _state.update {
+                    it.copy(
+                        ocrDialog = OcrDialog(
+                            noteId = noteId,
+                            loading = false,
+                            source = if (useGemini) "제미나이 API" else "폰 안 인식(ML Kit)",
+                            text = text,
+                            error = if (text.isNullOrBlank()) result.error else null,
+                        )
+                    )
+                }
+            } else if (text.isNullOrBlank() && result.error != null) {
+                // 자동 인식 실패는 조용히 넘어갑니다(글씨를 다 쓰기 전일 수 있음).
+            }
+            if (showDialog) _state.update { it.copy(busyLabel = null) }
+        }
+    }
+
+    private fun mergeOcr(existing: String, added: String): String {
+        val old = existing.trim()
+        val new = added.trim()
+        if (new.isEmpty()) return old
+        if (old.isEmpty()) return new
+        if (old.contains(new)) return old
+        if (new.contains(old)) return new
+        return old + "\n" + new
+    }
+
+    // -- 사진 -------------------------------------------------------------
+
+    /** 사진을 붙이고 사진 속 글자를 읽어 검색에 쓰이게 합니다. */
+    fun attachImage(uri: Uri) {
+        if (_state.value.selectedId == null) newNote()
+        viewModelScope.launch {
+            _state.update { it.copy(busyLabel = "사진을 준비하는 중…") }
+            val base64 = withContext(Dispatchers.IO) {
+                ImageStore.fromUri(getApplication(), uri)
+            }
+            if (base64 == null) {
+                _state.update { it.copy(busyLabel = null, message = "사진을 읽지 못했습니다.") }
+                return@launch
+            }
+            _state.update { it.copy(image = base64, imageText = "", busyLabel = "사진 속 글자를 읽는 중…") }
+            persist()
+
+            val bitmap = withContext(Dispatchers.Default) { ImageStore.toBitmap(base64) }
+            var answer = AiAnswer(null, null)
+            if (bitmap != null) {
+                answer = if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
+                    val result = GeminiClient.readImage(settings.geminiKey, ImageStore.toPng(bitmap))
+                    AiAnswer(result.text, result.error)
+                } else {
+                    val result = OfflineText.readImage(bitmap)
+                    AiAnswer(result.text, result.error)
+                }
+            }
+            _state.update {
+                it.copy(
+                    busyLabel = null,
+                    imageText = answer.text.orEmpty(),
+                    message = when {
+                        answer.text.isNullOrBlank() -> "사진을 붙였습니다. 사진 속 글자는 찾지 못했습니다."
+                        else -> "사진을 붙이고 사진 속 글자를 검색에 넣었습니다."
+                    },
+                )
+            }
+            persist()
+        }
+    }
+
+    fun removeImage() {
+        _state.update { it.copy(image = "", imageText = "") }
+        persist()
+    }
+
+    // -- 잠금 -------------------------------------------------------------
+
+    fun requestLock(noteId: String) {
+        val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (note.isLocked) {
+            requestUnlock(noteId)
+            return
+        }
+        _state.update {
+            it.copy(pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.LOCK, title = NoteText.displayTitle(note)))
+        }
+    }
+
+    fun requestUnlock(noteId: String) {
+        val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
+        _state.update {
+            it.copy(pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.UNLOCK, title = NoteText.displayTitle(note)))
+        }
+    }
+
+    fun closePinPrompt() = _state.update { it.copy(pinPrompt = null) }
+
+    /** 잠금 설정. PIN 을 두 번 받아 확인한 뒤 저장합니다. */
+    fun confirmLock(pin: String, confirm: String) {
+        val prompt = _state.value.pinPrompt ?: return
+        val problem = when {
+            !Pin.isValid(pin) -> "암호는 4~8자리 숫자로 정해 주세요."
+            pin != confirm -> "두 번 넣은 암호가 다릅니다."
+            else -> null
+        }
+        if (problem != null) {
+            _state.update { it.copy(pinPrompt = prompt.copy(error = problem)) }
+            return
+        }
+        val hash = Pin.create(pin)
+        viewModelScope.launch {
+            if (prompt.noteId == _state.value.selectedId) persistNow()
+            updateNote(prompt.noteId) { it.copy(locked = true, pinHash = hash) }
+            _state.update { it.copy(pinPrompt = null) }
+            if (_state.value.selectedId == prompt.noteId) {
+                _state.update { it.copy(locked = true, pinHash = hash, unlockedIds = it.unlockedIds + prompt.noteId) }
+            }
+            _state.update { it.copy(message = "메모를 암호로 잠갔습니다. 목록에 자물쇠가 표시됩니다.") }
+        }
+    }
+
+    /** 잠금 해제(암호 확인 후 잠금을 없앱니다). */
+    fun confirmRemoveLock(pin: String) {
+        val prompt = _state.value.pinPrompt ?: return
+        val note = _state.value.notes.firstOrNull { it.id == prompt.noteId }
+        if (note == null || !Pin.verify(pin, note.pinHash)) {
+            _state.update { it.copy(pinPrompt = prompt.copy(error = "암호가 맞지 않습니다.")) }
+            return
+        }
+        viewModelScope.launch {
+            if (prompt.noteId == _state.value.selectedId) persistNow()
+            updateNote(prompt.noteId) { it.copy(locked = false, pinHash = "") }
+            _state.update { s ->
+                s.copy(
+                    pinPrompt = null,
+                    unlockedIds = s.unlockedIds - prompt.noteId,
+                    locked = if (s.selectedId == prompt.noteId) false else s.locked,
+                    pinHash = if (s.selectedId == prompt.noteId) "" else s.pinHash,
+                    message = "메모 잠금을 풀었습니다.",
+                )
+            }
+        }
+    }
+
+    /** 잠긴 메모를 열 때 암호 확인. */
+    fun confirmOpen(pin: String) {
+        val prompt = _state.value.pinPrompt ?: return
+        val note = _state.value.notes.firstOrNull { it.id == prompt.noteId } ?: return
+        if (!Pin.verify(pin, note.pinHash)) {
+            _state.update { it.copy(pinPrompt = prompt.copy(error = "암호가 맞지 않습니다.")) }
+            return
+        }
+        _state.update {
+            it.copy(
+                pinPrompt = null,
+                unlockedIds = it.unlockedIds + prompt.noteId,
+                panelOpen = false,
+            )
+        }
+        applyNote(note)
+    }
+
+    // -- AI 요약 -----------------------------------------------------------
+
+    /** 목록에서 꾹 눌러 AI 요약. 결과는 팝업으로 보여 주고, 적용을 누르면 본문이 바뀝니다. */
+    fun summarizeNote(noteId: String) {
+        val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (note.isLocked && noteId !in _state.value.unlockedIds) {
+            _state.update {
+                it.copy(
+                    pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.OPEN, title = NoteText.displayTitle(note)),
+                    message = "잠긴 메모입니다. 암호를 풀면 요약할 수 있습니다.",
+                )
+            }
+            return
+        }
+        if (noteId == _state.value.selectedId) flush()
+
+        val model = _state.value.aiModel
+        _state.update {
+            it.copy(
+                summary = SummaryDialog(
+                    noteId = noteId,
+                    loading = true,
+                    engine = if (model == AiModel.GEMINI) "제미나이 API (${GeminiClient.MODEL})"
+                    else if (model == AiModel.ON_DEVICE) "온디바이스 모델" else "기본 요약",
+                ),
+            )
+        }
+        viewModelScope.launch {
+            if (noteId == _state.value.selectedId) persistNow()
+            val fresh = withContext(Dispatchers.IO) { store.find(noteId) }
+            val source = listOfNotNull(fresh?.content, fresh?.ocrText, fresh?.imageText)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .trim()
+            if (source.isBlank()) {
+                _state.update {
+                    it.copy(summary = null, message = "요약할 글이 없습니다. 본문이나 손글씨를 먼저 넣어 주세요.")
+                }
+                return@launch
+            }
+            val answer: AiAnswer = when (model) {
+                AiModel.GEMINI -> {
+                    if (!settings.geminiReady) {
+                        AiAnswer(null, "제미나이 API 키가 없습니다. 설정 > AI 모델에서 키를 넣어 주세요.")
+                    } else {
+                        val result = GeminiClient.summarize(settings.geminiKey, source)
+                        AiAnswer(result.text, result.error)
+                    }
+                }
+                AiModel.ON_DEVICE -> {
+                    if (!settings.onDeviceReady) {
+                        AiAnswer(null, "온디바이스 모델이 없습니다. 설정 > AI 모델에서 모델을 내려받아 주세요.")
+                    } else {
+                        val result = OnDeviceLlm.summarize(getApplication(), settings.onDeviceModelPath, source)
+                        AiAnswer(result.text, result.error)
+                    }
+                }
+                AiModel.BASIC -> AiAnswer(Summarizer.summarize(source), null)
+            }
+            _state.update { current ->
+                current.copy(
+                    summary = current.summary?.copy(
+                        loading = false,
+                        text = answer.text,
+                        error = answer.error,
+                    )
+                )
+            }
+        }
+    }
+
+    fun closeSummary() = _state.update { it.copy(summary = null) }
+
+    /** 요약 결과를 본문으로 바꿔 저장합니다. */
+    fun applySummary() {
+        val dialog = _state.value.summary ?: return
+        val text = dialog.text ?: return
+        viewModelScope.launch {
+            if (dialog.noteId == _state.value.selectedId) {
+                _state.update { it.copy(content = text) }
+                persist()
+            } else {
+                updateNote(dialog.noteId) { it.copy(content = text) }
+            }
+            _state.update { it.copy(summary = null, message = "본문을 AI 요약으로 바꿨습니다.") }
+        }
+    }
+
+    fun closeOcrDialog() = _state.update { it.copy(ocrDialog = null) }
+
+    /** 읽어 낸 글자를 본문 끝에 붙입니다. */
+    fun appendOcrToContent() {
+        val text = _state.value.ocrDialog?.text ?: return
+        if (_state.value.content.isBlank()) {
+            _state.update { it.copy(content = text, ocrDialog = null) }
+        } else {
+            _state.update { it.copy(content = it.content.trimEnd() + "\n" + text, ocrDialog = null) }
+        }
+        persist()
+    }
+
+    // -- 읽어 주기 ---------------------------------------------------------
+
+    /** 본문(+손글씨·사진에서 읽은 글자)을 읽어 줍니다. 다시 누르면 멈춥니다. */
+    fun toggleSpeak() {
+        if (_state.value.ttsSpeaking) {
+            tts.stop()
+            return
+        }
+        val current = _state.value
+        val text = listOf(current.content, current.ocrText, current.imageText)
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+            .trim()
+        if (text.isBlank()) {
+            _state.update { it.copy(message = "읽어 줄 내용이 없습니다.") }
+            return
+        }
+        tts.init()
+        tts.speak(text)
+    }
+
+    fun stopTts() {
+        if (_state.value.ttsSpeaking) tts.stop()
+    }
+
+    // -- 설정 -------------------------------------------------------------
+
+    fun setTheme(theme: ThemeMode) {
+        settings = settings.copy(theme = theme)
+        settingsStore.save(settings)
+        _state.update { it.copy(theme = theme) }
+    }
+
+    fun setAiModel(model: AiModel) {
+        settings = settings.copy(aiModel = model)
+        settingsStore.save(settings)
+        _state.update { it.copy(aiModel = model) }
+        if (model != AiModel.ON_DEVICE) OnDeviceLlm.release()
+    }
+
+    fun setGeminiKey(key: String) {
+        settings = settings.copy(geminiKey = key.trim())
+        settingsStore.save(settings)
+        _state.update { it.copy(geminiKeySet = settings.geminiReady) }
+    }
+
+    /** 온디바이스 모델을 내려받습니다(기본 Qwen2.5-0.5B, 약 550MB). */
+    fun downloadOnDeviceModel() {
+        if (_state.value.downloadingModel) return
+        _state.update { it.copy(downloadingModel = true, modelProgress = "0%") }
+        viewModelScope.launch {
+            val result = ModelDownloader.download(getApplication()) { copied, total ->
+                val label = if (total > 0) {
+                    "다운로드 ${copied * 100 / total}% (${ModelDownloader.formatSize(copied)} / ${ModelDownloader.formatSize(total)})"
+                } else {
+                    "다운로드 ${ModelDownloader.formatSize(copied)}"
+                }
+                _state.update { it.copy(modelProgress = label) }
+            }
+            if (result.file != null) {
+                settings = settings.copy(onDeviceModelPath = result.file.absolutePath)
+                settingsStore.save(settings)
+                _state.update {
+                    it.copy(
+                        downloadingModel = false,
+                        modelProgress = null,
+                        onDeviceModelPath = result.file.absolutePath,
+                        onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
+                        message = "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.",
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(downloadingModel = false, modelProgress = null, message = result.error ?: "모델을 내려받지 못했습니다.")
+                }
+            }
+        }
+    }
+
+    /** 폰에 있는 모델 파일을 골라 씁니다. */
+    fun importOnDeviceModel(uri: Uri) {
+        viewModelScope.launch {
+            _state.update { it.copy(downloadingModel = true, modelProgress = "모델 파일을 복사하는 중…") }
+            val result = ModelDownloader.importFromUri(getApplication(), uri) { copied ->
+                _state.update { it.copy(modelProgress = "복사 ${ModelDownloader.formatSize(copied)}") }
+            }
+            if (result.file != null) {
+                settings = settings.copy(onDeviceModelPath = result.file.absolutePath)
+                settingsStore.save(settings)
+                _state.update {
+                    it.copy(
+                        downloadingModel = false,
+                        modelProgress = null,
+                        onDeviceModelPath = result.file.absolutePath,
+                        onDeviceBytes = ModelDownloader.installedBytes(getApplication()),
+                        message = "고른 모델 파일을 준비했습니다.",
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(downloadingModel = false, modelProgress = null, message = result.error ?: "모델 파일을 읽지 못했습니다.")
+                }
+            }
+        }
+    }
+
+    fun deleteOnDeviceModel() {
+        OnDeviceLlm.release()
+        ModelDownloader.delete(getApplication())
+        settings = settings.copy(onDeviceModelPath = "")
+        settingsStore.save(settings)
+        _state.update {
+            it.copy(onDeviceModelPath = "", onDeviceBytes = 0L, message = "온디바이스 모델을 지웠습니다.")
+        }
+    }
+
+    // -- 최신 버전 ---------------------------------------------------------
+
+    fun checkForUpdate() {
+        if (_state.value.update.checking) return
+        _state.update { it.copy(update = it.update.copy(checking = true, error = null)) }
+        viewModelScope.launch {
+            val result = UpdateChecker.fetch()
+            val local = com.jinisoft.jinimemo.BuildConfig.VERSION_NAME
+            val info = result.info
+            _state.update {
+                it.copy(
+                    update = UpdateUi(
+                        checking = false,
+                        checked = true,
+                        info = info,
+                        error = result.error,
+                        latest = info != null && !UpdateChecker.hasUpdate(local, info),
+                    )
+                )
+            }
+        }
+    }
+
+    /** 새 버전 내려받기를 시작합니다(다운로드 알림 → 폰 기본 설치 화면). */
+    fun startUpdateDownload() {
+        val info = _state.value.update.info ?: return
+        val started = UpdateChecker.download(getApplication(), info)
+        _state.update {
+            it.copy(
+                update = it.update.copy(starting = false),
+                message = if (started) {
+                    "v${info.version} 내려받기를 시작했습니다. 끝나면 알림을 눌러 설치해 주세요."
+                } else {
+                    "내려받기를 시작하지 못했습니다. GitHub 릴리스 페이지에서 직접 받아 주세요."
+                },
+            )
         }
     }
 
@@ -316,36 +1035,100 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.accountEmail != null) sync.pullNow()
     }
 
+    override fun onCleared() {
+        tts.release()
+        OnDeviceLlm.release()
+        super.onCleared()
+    }
+
     // -- 내부 -------------------------------------------------------------
 
-    private fun reload(keepSelection: Boolean) {
+    /** 고른 메모의 내용을 편집 화면 상태로 옮깁니다. */
+    private fun applyNote(note: Note) {
+        if (_state.value.selectedId != note.id) stopTts()
+        val strokes = Ink.decode(note.ink)
+        _state.update {
+            it.copy(
+                selectedId = note.id,
+                title = note.title,
+                content = note.content,
+                ocrText = note.ocrText,
+                image = note.image,
+                imageText = note.imageText,
+                locked = note.locked,
+                pinHash = note.pinHash,
+                strokes = strokes,
+                selectedStrokes = emptySet(),
+                editorMode = if (strokes.isNotEmpty() && note.content.isBlank()) EditorMode.INK else EditorMode.TEXT,
+                savedAt = note.updatedAt.takeIf { time -> time > 0 },
+                panelOpen = false,
+            )
+        }
+    }
+
+    private fun reload() {
         viewModelScope.launch {
             val list = withContext(Dispatchers.IO) { store.loadVisible() }
-            _state.update { current ->
-                val stillThere = list.any { it.id == current.selectedId }
-                // 아직 저장 전인 새 메모(draft)는 다시 불러와도 편집 중인 내용을 유지합니다.
-                val editingDraft = current.selectedId != null && !current.editingSaved
-                val selection = if (stillThere || editingDraft) current.selectedId else null
-                val note = list.firstOrNull { it.id == selection }
-                current.copy(
-                    notes = list,
-                    selectedId = selection,
-                    title = when {
-                        note != null -> note.title
-                        editingDraft -> current.title
-                        else -> ""
-                    },
-                    content = when {
-                        note != null -> note.content
-                        editingDraft -> current.content
-                        else -> ""
-                    },
-                )
+            val current = _state.value
+            val stillThere = list.any { it.id == current.selectedId }
+            val editingDraft = current.selectedId != null && !current.editingSaved
+            val selection = if (stillThere || editingDraft) current.selectedId else null
+            val selectedNote = list.firstOrNull { it.id == selection }
+            if (selectedNote != null && !editingDraft && selectedNote.updatedAt > (current.savedAt ?: 0L)) {
+                // 다른 폰에서 이 메모가 바뀌었으면 편집 화면도 새 내용으로.
+                val strokes = Ink.decode(selectedNote.ink)
+                _state.update {
+                    it.copy(
+                        notes = list,
+                        title = selectedNote.title,
+                        content = selectedNote.content,
+                        ocrText = selectedNote.ocrText,
+                        image = selectedNote.image,
+                        imageText = selectedNote.imageText,
+                        locked = selectedNote.locked,
+                        pinHash = selectedNote.pinHash,
+                        strokes = strokes,
+                        savedAt = selectedNote.updatedAt,
+                    )
+                }
+                return@launch
+            }
+            _state.update {
+                if (selection == null) {
+                    it.copy(
+                        notes = list,
+                        selectedId = null,
+                        title = "",
+                        content = "",
+                        ocrText = "",
+                        image = "",
+                        imageText = "",
+                        strokes = emptyList(),
+                        selectedStrokes = emptySet(),
+                        locked = false,
+                        pinHash = "",
+                        savedAt = null,
+                    )
+                } else {
+                    it.copy(notes = list, selectedId = selection)
+                }
             }
         }
     }
 
+    private suspend fun updateNote(id: String, change: (Note) -> Note): Note? {
+        val existing = withContext(Dispatchers.IO) { store.find(id) } ?: return null
+        val updated = change(existing).copy(updatedAt = System.currentTimeMillis())
+        withContext(Dispatchers.IO) { store.upsert(updated) }
+        reload()
+        sync.publish()
+        return updated
+    }
+
+    private data class AiAnswer(val text: String?, val error: String?)
+
     private companion object {
         const val SAVE_DELAY_MS = 400L
+        const val INK_OCR_DELAY_MS = 2200L
     }
 }

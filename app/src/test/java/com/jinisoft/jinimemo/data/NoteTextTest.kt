@@ -95,3 +95,51 @@ class NoteTextTest {
         assertEquals(emptyList<Note>(), NoteText.filter(notes, "없는말"))
     }
 }
+
+/** v1.1.0: 손글씨·사진에서 읽은 글자도 검색되고, 잠긴 메모는 내용을 가립니다. */
+class NoteTextV110Test {
+
+    @Test
+    fun `손글씨에서 읽은 글자로도 검색된다`() {
+        val note = Note(id = "1", content = "", ocrText = "회의는 금요일 세 시")
+
+        assertTrue(NoteText.matches(note, "금요일"))
+        assertEquals(listOf("1"), NoteText.filter(listOf(note), "금요일").map { it.id })
+    }
+
+    @Test
+    fun `사진에서 읽은 글자로도 검색된다`() {
+        val note = Note(id = "1", title = "영수증", imageText = "커피 4500원")
+
+        assertTrue(NoteText.matches(note, "4500"))
+    }
+
+    @Test
+    fun `본문이 없으면 읽어 낸 글자를 미리보기로 보여 준다`() {
+        val note = Note(id = "1", ocrText = "장보기 우유 계란")
+
+        assertEquals("장보기 우유 계란", NoteText.preview(note))
+        assertTrue(NoteText.displayTitle(note).contains("장보기"))
+    }
+
+    @Test
+    fun `잠긴 메모는 목록에서 내용을 가린다`() {
+        val note = Note(id = "1", content = "아무도 보면 안 되는 내용", locked = true, pinHash = Pin.create("1234"))
+
+        assertEquals(NoteText.LOCKED_PREVIEW, NoteText.preview(note))
+    }
+
+    @Test
+    fun `손글씨만 있는 메모는 손글씨 메모로 보여 준다`() {
+        val note = Note(id = "1", ink = Ink.encode(listOf(InkStroke(listOf(InkPoint(1f, 1f), InkPoint(2f, 2f)), 0, 3f))))
+
+        assertEquals("✍ 손글씨 메모", NoteText.preview(note))
+    }
+
+    @Test
+    fun `빈 메모 판단에 손글씨와 사진도 들어간다`() {
+        assertFalse(Note(id = "1", ocrText = "읽은 글자").isEmpty)
+        assertFalse(Note(id = "2", image = "base64").isEmpty)
+        assertTrue(Note(id = "3").isEmpty)
+    }
+}

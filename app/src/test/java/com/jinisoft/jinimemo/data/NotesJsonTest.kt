@@ -52,6 +52,39 @@ class NotesJsonTest {
     }
 
     @Test
+    fun `손글씨·읽은 글자·사진·잠금도 함께 저장한다`() {
+        val note = Note(
+            id = "ink",
+            title = "손글씨",
+            ink = Ink.encode(listOf(InkStroke(listOf(InkPoint(1f, 2f), InkPoint(3f, 4f)), 0x11223344, 3f))),
+            ocrText = "읽은 글자",
+            image = "aW1hZ2U=",
+            imageText = "사진 글자",
+            locked = true,
+            pinHash = "aa:bb",
+            updatedAt = 7,
+        )
+
+        val decoded = NotesJson.decode(NotesJson.encode(listOf(note)))?.notes?.single()
+
+        assertEquals(note, decoded)
+    }
+
+    @Test
+    fun `예전 v1 파일을 읽으면 새 칸은 빈 값이다`() {
+        val old = """{"version":1,"savedAt":3,"notes":[{"id":"a","title":"예전","content":"본문","updatedAt":1,"deleted":false}]}"""
+
+        val note = NotesJson.decode(old)?.notes?.single()
+
+        assertEquals("예전", note?.title)
+        assertEquals("", note?.ink)
+        assertEquals("", note?.ocrText)
+        assertEquals("", note?.image)
+        assertEquals(false, note?.locked)
+        assertEquals("", note?.pinHash)
+    }
+
+    @Test
     fun `저장 형식에 버전이 들어간다`() {
         val text = NotesJson.encode(listOf(Note(id = "a", updatedAt = 1)))
 

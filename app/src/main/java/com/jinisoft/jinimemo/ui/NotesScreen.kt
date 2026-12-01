@@ -1,7 +1,10 @@
 package com.jinisoft.jinimemo.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -23,11 +27,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicatorDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -44,15 +54,24 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jinisoft.jinimemo.ai.ImageStore
+import com.jinisoft.jinimemo.data.InkPoint
+import com.jinisoft.jinimemo.data.InkStroke
 import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 
@@ -73,15 +92,36 @@ fun NotesScreen(
     onSelectNote: (String) -> Unit,
     onNewNote: () -> Unit,
     onDeleteNote: () -> Unit,
+    onDeleteNoteById: (String) -> Unit,
     onTitleChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleSpeak: () -> Unit,
+    onPickImage: () -> Unit,
+    onRemoveImage: () -> Unit,
+    onRequestLock: (String) -> Unit,
+    onRequestUnlock: (String) -> Unit,
+    onSummarize: (String) -> Unit,
+    onEditorMode: (EditorMode) -> Unit,
+    onInkTool: (InkTool) -> Unit,
+    onInkColor: (Int) -> Unit,
+    onInkWidth: (Float) -> Unit,
+    onAddStroke: (InkStroke) -> Unit,
+    onErase: (Set<Int>) -> Unit,
+    onLasso: (List<InkPoint>) -> Unit,
+    onUndoInk: () -> Unit,
+    onClearInk: () -> Unit,
+    onConvertSelection: () -> Unit,
+    onClearSelection: () -> Unit,
+    onReadAllInk: () -> Unit,
 ) {
+    var moreOpen by remember { mutableStateOf(false) }
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = onTogglePanel) {
                         Icon(Icons.Filled.Menu, contentDescription = "메모 목록 열기/닫기")
@@ -98,14 +138,59 @@ fun NotesScreen(
                     }
                 },
                 actions = {
+                    // 본문을 읽어 줍니다(다시 누르면 멈춤).
+                    IconButton(onClick = onToggleSpeak, enabled = state.selectedId != null) {
+                        Text(
+                            if (state.ttsSpeaking) "⏹" else "🔊",
+                            fontSize = 19.sp,
+                            modifier = Modifier.padding(2.dp),
+                        )
+                    }
                     IconButton(onClick = onNewNote) {
                         Icon(Icons.Filled.Add, contentDescription = "새 메모")
                     }
-                    IconButton(onClick = onDeleteNote, enabled = state.selectedId != null) {
-                        Icon(Icons.Filled.Delete, contentDescription = "메모 삭제")
-                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "설정")
+                    }
+                    Box {
+                        IconButton(onClick = { moreOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "더 보기")
+                        }
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (state.image.isBlank()) "사진 붙이기" else "사진 바꾸기") },
+                                onClick = {
+                                    moreOpen = false
+                                    onPickImage()
+                                },
+                            )
+                            if (state.image.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("사진 지우기") },
+                                    onClick = {
+                                        moreOpen = false
+                                        onRemoveImage()
+                                    },
+                                )
+                            }
+                            val current = state.notes.firstOrNull { it.id == state.selectedId }
+                            if (current != null) {
+                                DropdownMenuItem(
+                                    text = { Text(if (current.isLocked) "암호 잠금 해제" else "암호 잠금") },
+                                    onClick = {
+                                        moreOpen = false
+                                        if (current.isLocked) onRequestUnlock(current.id) else onRequestLock(current.id)
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("이 메모 삭제") },
+                                onClick = {
+                                    moreOpen = false
+                                    onDeleteNote()
+                                },
+                            )
+                        }
                     }
                 },
             )
@@ -116,6 +201,18 @@ fun NotesScreen(
                 state = state,
                 onTitleChange = onTitleChange,
                 onContentChange = onContentChange,
+                onEditorMode = onEditorMode,
+                onInkTool = onInkTool,
+                onInkColor = onInkColor,
+                onInkWidth = onInkWidth,
+                onAddStroke = onAddStroke,
+                onErase = onErase,
+                onLasso = onLasso,
+                onUndoInk = onUndoInk,
+                onClearInk = onClearInk,
+                onConvertSelection = onConvertSelection,
+                onClearSelection = onClearSelection,
+                onReadAllInk = onReadAllInk,
             )
 
             if (state.panelOpen) {
@@ -132,6 +229,10 @@ fun NotesScreen(
                     onQueryChange = onQueryChange,
                     onSelectNote = onSelectNote,
                     onNewNote = onNewNote,
+                    onDeleteNoteById = onDeleteNoteById,
+                    onRequestLock = onRequestLock,
+                    onRequestUnlock = onRequestUnlock,
+                    onSummarize = onSummarize,
                 )
             }
         }
@@ -153,6 +254,18 @@ private fun NoteEditor(
     state: NotesUiState,
     onTitleChange: (String) -> Unit,
     onContentChange: (String) -> Unit,
+    onEditorMode: (EditorMode) -> Unit,
+    onInkTool: (InkTool) -> Unit,
+    onInkColor: (Int) -> Unit,
+    onInkWidth: (Float) -> Unit,
+    onAddStroke: (InkStroke) -> Unit,
+    onErase: (Set<Int>) -> Unit,
+    onLasso: (List<InkPoint>) -> Unit,
+    onUndoInk: () -> Unit,
+    onClearInk: () -> Unit,
+    onConvertSelection: () -> Unit,
+    onClearSelection: () -> Unit,
+    onReadAllInk: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
 
@@ -187,30 +300,127 @@ private fun NoteEditor(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (state.currentLocked) {
+                Spacer(Modifier.size(6.dp))
+                Text("🔒", fontSize = 11.sp)
+            }
             Spacer(Modifier.weight(1f))
-            Text(
-                text = if (state.synced) "☁ ${state.syncLabel}" else "이 폰에만 저장",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // 글 / 손글씨 전환
+            ModeButton("글", state.editorMode == EditorMode.TEXT) { onEditorMode(EditorMode.TEXT) }
+            Spacer(Modifier.size(4.dp))
+            ModeButton("손글씨", state.editorMode == EditorMode.INK) { onEditorMode(EditorMode.INK) }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        TextField(
-            value = state.content,
-            onValueChange = onContentChange,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            textStyle = MaterialTheme.typography.bodyLarge,
-            placeholder = {
-                Text(
-                    "내용을 입력하세요",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+        if (state.editorMode == EditorMode.TEXT) {
+            if (state.image.isNotBlank()) {
+                val bitmap = remember(state.image) { ImageStore.toBitmap(state.image) }
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "메모에 붙인 사진",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 190.dp)
+                            .padding(top = 8.dp),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                    )
+                }
+            }
+            TextField(
+                value = state.content,
+                onValueChange = onContentChange,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                textStyle = MaterialTheme.typography.bodyLarge,
+                placeholder = {
+                    Text(
+                        "내용을 입력하세요",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    )
+                },
+                colors = memoFieldColors(),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
+                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+            )
+        } else {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(top = 8.dp),
+            ) {
+                HandwritingCanvas(
+                    strokes = state.strokes,
+                    selected = state.selectedStrokes,
+                    tool = state.inkTool,
+                    color = state.inkColor,
+                    width = state.inkWidth,
+                    onStroke = onAddStroke,
+                    onErase = onErase,
+                    onLasso = onLasso,
+                    modifier = Modifier.fillMaxSize(),
                 )
-            },
-            colors = memoFieldColors(),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                state.busyLabel?.let { label ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(13.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+            InkToolbar(
+                tool = state.inkTool,
+                color = state.inkColor,
+                width = state.inkWidth,
+                hasStrokes = state.strokes.isNotEmpty(),
+                hasSelection = state.selectedStrokes.isNotEmpty(),
+                busy = state.busyLabel != null,
+                onTool = onInkTool,
+                onColor = onInkColor,
+                onWidth = onInkWidth,
+                onUndo = onUndoInk,
+                onClear = onClearInk,
+                onReadAll = onReadAllInk,
+                onConvertSelection = onConvertSelection,
+                onClearSelection = onClearSelection,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModeButton(label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        shape = RoundedCornerShape(9.dp),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
     }
 }
@@ -223,6 +433,10 @@ private fun NoteListPanel(
     onQueryChange: (String) -> Unit,
     onSelectNote: (String) -> Unit,
     onNewNote: () -> Unit,
+    onDeleteNoteById: (String) -> Unit,
+    onRequestLock: (String) -> Unit,
+    onRequestUnlock: (String) -> Unit,
+    onSummarize: (String) -> Unit,
 ) {
     val notes = state.visibleNotes
 
@@ -260,7 +474,7 @@ private fun NoteListPanel(
                     }
                 }
 
-                // 검색: 제목이나 본문에 들어 있는 글자로 목록을 바로 거릅니다.
+                // 검색: 제목·본문·손글씨/사진에서 읽은 글자로 목록을 바로 거릅니다.
                 OutlinedTextField(
                     value = state.query,
                     onValueChange = onQueryChange,
@@ -273,7 +487,7 @@ private fun NoteListPanel(
                             TextButton(onClick = { onQueryChange("") }) { Text("지우기") }
                         }
                     },
-                    placeholder = { Text("제목·내용 검색") },
+                    placeholder = { Text("제목·내용·손글씨 검색") },
                     textStyle = MaterialTheme.typography.bodyMedium,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 )
@@ -321,6 +535,11 @@ private fun NoteListPanel(
                                 note = note,
                                 selected = note.id == state.selectedId,
                                 onClick = { onSelectNote(note.id) },
+                                onSummarize = { onSummarize(note.id) },
+                                onLockToggle = {
+                                    if (note.isLocked) onRequestUnlock(note.id) else onRequestLock(note.id)
+                                },
+                                onDelete = { onDeleteNoteById(note.id) },
                             )
                         }
                         item { Spacer(Modifier.height(12.dp)) }
@@ -331,42 +550,91 @@ private fun NoteListPanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NoteRow(
     note: Note,
     selected: Boolean,
     onClick: () -> Unit,
+    onSummarize: () -> Unit,
+    onLockToggle: () -> Unit,
+    onDelete: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     val background = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-    Surface(
-        color = background,
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-            Text(
-                text = NoteText.displayTitle(note),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val preview = NoteText.preview(note)
-            if (preview != NoteText.EMPTY_PREVIEW) {
+    Box {
+        Surface(
+            color = background,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }),
+        ) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = NoteText.displayTitle(note),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (note.isLocked) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "잠긴 메모",
+                            modifier = Modifier.padding(start = 4.dp).size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (note.hasInk) {
+                        Text(" ✍", fontSize = 12.sp)
+                    }
+                    if (note.image.isNotBlank()) {
+                        Text(" 🖼", fontSize = 12.sp)
+                    }
+                }
+                val preview = NoteText.preview(note)
+                if (preview != NoteText.EMPTY_PREVIEW) {
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
                 Text(
-                    text = preview,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = formatListTime(note.updatedAt),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            Text(
-                text = formatListTime(note.updatedAt),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp),
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("AI 본문 요약") },
+                onClick = {
+                    menuOpen = false
+                    onSummarize()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(if (note.isLocked) "암호 잠금 해제" else "암호 잠금") },
+                onClick = {
+                    menuOpen = false
+                    onLockToggle()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("삭제") },
+                onClick = {
+                    menuOpen = false
+                    onDelete()
+                },
             )
         }
     }

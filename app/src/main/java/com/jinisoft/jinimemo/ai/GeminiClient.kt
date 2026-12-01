@@ -1,0 +1,137 @@
+package com.jinisoft.jinimemo.ai
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * Gemini API (generativelanguage.googleapis.com) 호출.
+ *
+ * 설정에서 '제미나이 API' 를 고르고 API 키를 넣으면 요약과 손글씨/사진 글자 인식을
+ * `gemini-2.5-flash` 로 처리합니다. 키는 폰(SharedPreferences)에만 있고 개발자 서버로 보내지 않습니다.
+ */
+object GeminiClient {
+
+    const val MODEL = "gemini-2.5-flash"
+    private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    data class Answer(val text: String?, val error: String?) {
+        val ok: Boolean get() = !text.isNullOrBlank()
+    }
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    /** 메모를 3문장 안으로 요약합니다. */
+    suspend fun summarize(apiKey: String, text: String): Answer = ask(
+        apiKey = apiKey,
+        prompt = "다음은 내 메모야. 핵심만 한국어로 3문장 안으로 요약해 줘. " +
+            "없는 내용을 만들지 말고, 인사말이나 설명 없이 요약한 문장만 보내 줘.\n\n" + text.take(12000),
+        imagePng = null,
+    )
+
+    /** 손글씨 그림 속 글자를 그대로 옮겨 적습니다. */
+    suspend fun readInk(apiKey: String, png: ByteArray): Answer = ask(
+        apiKey = apiKey,
+        prompt = "이미지는 손글씨 메모야. 손글씨를 최대한 그대로 한국어로 옮겨 적어 줘. " +
+            "줄마다 줄바꿈을 넣고, 읽을 수 없는 부분은 생략해. 설명 없이 옮긴 글자만 보내 줘.",
+        imagePng = png,
+    )
+
+    /** 사진 속 글자를 그대로 옮겨 적습니다. */
+    suspend fun readImage(apiKey: String, png: ByteArray): Answer = ask(
+        apiKey = apiKey,
+        prompt = "이미지 속 글자를 한국어로 그대로 옮겨 적어 줘. 표나 목록은 줄 단위로 정리하고, " +
+            "설명 없이 옮긴 글자만 보내 줘. 글자가 없으면 '글자 없음' 이라고만 보내 줘.",
+        imagePng = png,
+    )
+
+    private suspend fun ask(apiKey: String, prompt: String, imagePng: ByteArray?): Answer =
+        withContext(Dispatchers.IO) {
+            if (apiKey.isBlank()) return@withContext Answer(null, "설정에서 제미나이 API 키를 먼저 넣어 주세요.")
+            val parts = JSONArray().put(JSONObject().put("text", prompt))
+            if (imagePng != null) {
+                parts.put(
+                    JSONObject().put(
+                        "inline_data",
+                        JSONObject()
+                            .put("mime_type", "image/png")
+                            .put("data", android.util.Base64.encodeToString(imagePng, android.util.Base64.NO_WRAP)),
+                    )
+                )
+            }
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                .put(
+                    "generationConfig",
+                    JSONObject().put("temperature", 0.2).put("maxOutputTokens", 2048),
+                )
+                .toString()
+
+            val url = "$ENDPOINT/$MODEL:generateContent"
+            val request = Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", apiKey)
+                .header("Content-Type", "application/json; charset=utf-8")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            try {
+                client.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        return@withContext Answer(null, errorMessage(response.code, raw))
+                    }
+                    val text = extractText(raw)
+                    if (text.isBlank()) Answer(null, "제미나이 API 가 빈 답을 보냈습니다.") else Answer(text, null)
+                }
+            } catch (e: Exception) {
+                Answer(null, "제미나이 API 에 연결하지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+
+    private fun errorMessage(code: Int, raw: String): String {
+        val detail = try {
+            JSONArray().let {
+                JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
+            }
+        } catch (e: Exception) {
+            ""
+        }
+        val hint = when (code) {
+            400 -> "API 키가 올바르지 않거나 요청 형식이 잘못되었습니다."
+            401, 403 -> "API 키가 이 모델을 쓸 권한이 없습니다. AI Studio 에서 키와 API 사용 설정을 확인해 주세요."
+            404 -> "이 모델($MODEL)을 이 키로 쓸 수 없습니다."
+            429 -> "오늘 쓸 수 있는 무료 한도를 넘었습니다. 잠시 뒤 다시 시도해 주세요."
+            else -> "제미나이 API 오류($code)"
+        }
+        return if (detail.isBlank()) hint else "$hint\n$detail"
+    }
+
+    private fun extractText(raw: String): String {
+        val root = JSONObject(raw)
+        val candidates = root.optJSONArray("candidates") ?: return ""
+        val builder = StringBuilder()
+        for (index in 0 until candidates.length()) {
+            val parts = candidates.optJSONObject(index)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: continue
+            for (partIndex in 0 until parts.length()) {
+                val text = parts.optJSONObject(partIndex)?.optString("text").orEmpty()
+                if (text.isNotBlank()) {
+                    if (builder.isNotEmpty()) builder.append('\n')
+                    builder.append(text.trim())
+                }
+            }
+        }
+        return builder.toString().trim()
+    }
+}
