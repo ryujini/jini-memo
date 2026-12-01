@@ -101,7 +101,6 @@ fun NotesScreen(
     onDeleteNote: () -> Unit,
     onDeleteNoteById: (String) -> Unit,
     onTitleChange: (String) -> Unit,
-    onContentChange: (String) -> Unit,
     onBodyChange: (String, List<BlockItem>) -> Unit,
     onBodyCursor: (Int) -> Unit,
     onInsertVoice: () -> Unit,
@@ -241,7 +240,6 @@ fun NotesScreen(
             NoteEditor(
                 state = state,
                 onTitleChange = onTitleChange,
-                onContentChange = onContentChange,
                 onBodyChange = onBodyChange,
                 onBodyCursor = onBodyCursor,
                 onOpenInsert = { insertOpen = true },
@@ -349,7 +347,6 @@ private fun memoFieldColors() = TextFieldDefaults.colors(
 private fun NoteEditor(
     state: NotesUiState,
     onTitleChange: (String) -> Unit,
-    onContentChange: (String) -> Unit,
     onBodyChange: (String, List<BlockItem>) -> Unit,
     onBodyCursor: (Int) -> Unit,
     onOpenInsert: () -> Unit,
@@ -371,13 +368,12 @@ private fun NoteEditor(
     onPickMedia: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
 ) {
-    val focusManager = LocalFocusManager.current
     val context = LocalContext.current
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     var playerIndex by remember { mutableStateOf<Int?>(null) }
     var blockPhoto by remember { mutableStateOf<BlockItem?>(null) }
     var blockVideo by remember { mutableStateOf<Pair<BlockItem, java.io.File>?>(null) }
-    val playingId by AudioPlayer.playingId.collectAsStateWithLifecycle()
+    val audio by AudioPlayer.state.collectAsStateWithLifecycle()
 
     // 잠긴 메모는 내용을 가리고, 목록에서 암호를 넣어야 볼 수 있게 합니다.
     if (!state.currentReadable) {
@@ -497,7 +493,7 @@ private fun NoteEditor(
                 content = state.content,
                 blocks = state.blocks,
                 modifier = Modifier.fillMaxWidth().weight(1f),
-                playingId = playingId,
+                audio = audio,
                 onBodyChange = onBodyChange,
                 onCursorChange = onBodyCursor,
                 onLongPress = onOpenInsert,

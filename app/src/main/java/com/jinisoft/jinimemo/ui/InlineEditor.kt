@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.jinisoft.jinimemo.data.BlockItem
 import com.jinisoft.jinimemo.data.Blocks
+import com.jinisoft.jinimemo.media.AudioPlayback
 import com.jinisoft.jinimemo.media.BlockStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -77,7 +78,7 @@ fun InlineBodyEditor(
     content: String,
     blocks: List<BlockItem>,
     modifier: Modifier = Modifier,
-    playingId: String? = null,
+    audio: AudioPlayback? = null,
     placeholder: String = "내용을 입력하세요",
     onBodyChange: (String, List<BlockItem>) -> Unit,
     onCursorChange: (Int) -> Unit,
@@ -103,7 +104,8 @@ fun InlineBodyEditor(
                 key("block-" + block.id) {
                     BlockCard(
                         item = block,
-                        playing = playingId == block.id,
+                        playing = audio?.id == block.id && audio.playing,
+                        active = audio?.id == block.id,
                         onPlay = { onPlayAudio(block) },
                         onOpen = { onOpenBlock(block) },
                         onDelete = { onDeleteBlock(block) },
@@ -201,6 +203,7 @@ private fun BodyTextField(
 fun BlockCard(
     item: BlockItem,
     playing: Boolean,
+    active: Boolean = false,
     onPlay: () -> Unit,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
@@ -284,8 +287,15 @@ fun BlockCard(
             if (item.isAudio) {
                 IconButton(onClick = onPlay) {
                     Icon(
-                        imageVector = if (playing) JiniIcons.Stop else Icons.Filled.PlayArrow,
-                        contentDescription = if (playing) "음성 메모 멈춤" else "음성 메모 재생",
+                        imageVector = when {
+                            playing -> JiniIcons.Pause
+                            else -> Icons.Filled.PlayArrow
+                        },
+                        contentDescription = when {
+                            playing -> "음성 메모 일시정지"
+                            active -> "음성 메모 이어서 재생"
+                            else -> "음성 메모 재생"
+                        },
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 }

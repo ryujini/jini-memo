@@ -50,6 +50,28 @@ object JiniIcons {
     /** 상단 앱바 — 읽어 주기 멈춤. */
     val Stop: ImageVector by lazy { volumeIcon(stopped = true) }
 
+    /** 음성 메모 — 재생 중 표시(일시정지 단추). */
+    val Pause: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "JiniMemo.Pause",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).path(fill = SolidColor(Color.Black)) {
+            moveTo(7.0f, 5.0f)
+            lineTo(10.2f, 5.0f)
+            lineTo(10.2f, 19.0f)
+            lineTo(7.0f, 19.0f)
+            close()
+            moveTo(13.8f, 5.0f)
+            lineTo(17.0f, 5.0f)
+            lineTo(17.0f, 19.0f)
+            lineTo(13.8f, 19.0f)
+            close()
+        }.build()
+    }
+
     // -- 그리기 ------------------------------------------------------------
 
     /** 같은 굵기·둥근 끝으로 그린 라인 아이콘. [Icon] 이 색을 입혀 줍니다. */

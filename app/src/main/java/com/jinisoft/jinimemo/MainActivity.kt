@@ -201,7 +201,6 @@ class MainActivity : ComponentActivity() {
                                 onDeleteNote = viewModel::deleteSelected,
                                 onDeleteNoteById = viewModel::deleteNote,
                                 onTitleChange = viewModel::setTitle,
-                                onContentChange = viewModel::setContent,
                                 onBodyChange = viewModel::setBody,
                                 onBodyCursor = viewModel::setBodyCursor,
                                 onInsertVoice = {

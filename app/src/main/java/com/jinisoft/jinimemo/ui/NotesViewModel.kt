@@ -957,7 +957,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     fun removeBlock(item: BlockItem) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { BlockStore.delete(getApplication(), item) }
-            if (AudioPlayer.isPlaying(item.id)) AudioPlayer.stop()
+            if (AudioPlayer.isActive(item.id)) AudioPlayer.stop()
             _state.update { it.copy(blocks = Blocks.remove(it.blocks, item.id)) }
             persist()
             _state.update { it.copy(message = "본문에서 지웠습니다.") }
