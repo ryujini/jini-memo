@@ -53,6 +53,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,6 +117,17 @@ fun NotesScreen(
     onReadAllInk: () -> Unit,
 ) {
     var moreOpen by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    // 목록이 열리면 본문에서 포커스를 빼고 키보드를 내립니다.
+    // clearFocus(force = true) 로 선택 핸들(물방울)까지 함께 사라지게 합니다.
+    LaunchedEffect(state.panelOpen) {
+        if (state.panelOpen) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -122,7 +135,12 @@ fun NotesScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = {
-                    IconButton(onClick = onTogglePanel) {
+                    IconButton(onClick = {
+                        // 키보드가 올라온 채로 목록을 열면 목록이 작게 보여, 먼저 키보드와 커서를 없앱니다.
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                        onTogglePanel()
+                    }) {
                         Icon(Icons.Filled.Menu, contentDescription = "메모 목록 열기/닫기")
                     }
                 },
@@ -234,6 +252,35 @@ fun NotesScreen(
                     onSummarize = onSummarize,
                 )
             }
+
+            // 드라이브에서 메모를 처음 불러오는 동안 로딩을 보여 줍니다.
+            if (state.loadingFromDrive) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(22.dp),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(Modifier.size(10.dp))
+                        Text(
+                            "메모 불러오는 중...",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -267,6 +314,12 @@ private fun NoteEditor(
     onReadAllInk: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+
+    // 잠긴 메모는 내용을 가리고, 목록에서 암호를 넣어야 볼 수 있게 합니다.
+    if (!state.currentReadable) {
+        LockedNoteNotice()
+        return
+    }
 
     Column(
         Modifier
@@ -404,6 +457,31 @@ private fun NoteEditor(
                 onClearSelection = onClearSelection,
             )
         }
+    }
+}
+
+/** 잠겨 있어 아직 내용을 보여 줄 수 없는 메모 자리에 보여 주는 안내. */
+@Composable
+private fun LockedNoteNotice() {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("🔒", fontSize = 40.sp)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "잠긴 메모입니다",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "목록에서 이 메모를 눌러 암호를 넣으면 볼 수 있습니다.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(top = 4.dp),
+        )
     }
 }
 

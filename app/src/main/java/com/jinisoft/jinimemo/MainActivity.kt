@@ -188,7 +188,6 @@ class MainActivity : ComponentActivity() {
                         OcrDialogView(
                             dialog = dialog,
                             onDismiss = viewModel::closeOcrDialog,
-                            onAppendToContent = viewModel::appendOcrToContent,
                         )
                     }
 

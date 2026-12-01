@@ -6,7 +6,6 @@ import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -181,19 +180,18 @@ fun SummaryDialogView(
     )
 }
 
-/** 손글씨·사진에서 읽은 글자를 보여 주는 팝업. */
+/** 손글씨에서 읽은 글자를 보여 주는 팝업. 인식된 글씨만 보여 주고 클립보드로 복사합니다. */
 @Composable
 fun OcrDialogView(
     dialog: OcrDialog,
     onDismiss: () -> Unit,
-    onAppendToContent: () -> Unit,
 ) {
     val context = LocalContext.current
     var copied by remember(dialog.text) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("${dialog.source} 글자", fontWeight = FontWeight.SemiBold) },
+        title = { Text("손글씨 글자", fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
@@ -219,13 +217,9 @@ fun OcrDialogView(
                     )
                 }
                 if (!dialog.loading && !dialog.text.isNullOrBlank()) {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        TextButton(onClick = {
-                            copied = copyToClipboard(context, "지니메모 손글씨", dialog.text!!)
-                        }) { Text(if (copied) "복사했습니다" else "클립보드에 복사") }
-                        Spacer(Modifier.size(4.dp))
-                        TextButton(onClick = onAppendToContent) { Text("본문에 넣기") }
-                    }
+                    TextButton(onClick = {
+                        copied = copyToClipboard(context, "지니메모 손글씨", dialog.text!!)
+                    }) { Text(if (copied) "복사했습니다" else "클립보드 복사") }
                 }
             }
         },

@@ -13,17 +13,20 @@ import java.util.concurrent.TimeUnit
 /**
  * 온디바이스 AI 모델 파일을 폰에 내려받습니다.
  *
- * 모델은 앱(APK)에 넣지 않고 처음 쓸 때만 내려받습니다. 기본 모델은 Qwen2.5-0.5B Instruct
- * (q8, 약 550MB)로 MediaPipe LLM Inference 가 바로 읽습니다. 다른 .task 파일을 골라 쓸 수도 있습니다.
+ * 모델은 앱(APK)에 넣지 않고 처음 쓸 때만 내려받습니다. 기본 모델은 Qwen2.5-1.5B Instruct
+ * (q8, 약 1.6GB)로 MediaPipe LLM Inference 가 바로 읽습니다. 다른 .task 파일을 골라 쓸 수도 있습니다.
  */
 object ModelDownloader {
 
     const val DEFAULT_MODEL_URL =
-        "https://huggingface.co/litert-community/Qwen2.5-0.5B-Instruct/resolve/main/" +
-            "Qwen2.5-0.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
+        "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/" +
+            "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
 
-    const val DEFAULT_MODEL_NAME = "qwen2.5-0.5b-instruct-q8.task"
-    const val DEFAULT_MODEL_LABEL = "Qwen2.5-0.5B Instruct (약 550MB)"
+    const val DEFAULT_MODEL_NAME = "qwen2.5-1.5b-instruct-q8.task"
+    const val DEFAULT_MODEL_LABEL = "Qwen2.5-1.5B Instruct (약 1.6GB)"
+
+    /** 예전 버전이 받아 두었던 0.5B 모델 파일 이름. 새 모델을 받으면 지워 폰 용량을 돌려줍니다. */
+    private const val LEGACY_MODEL_NAME = "qwen2.5-0.5b-instruct-q8.task"
 
     data class Result(val file: File?, val error: String?)
 
@@ -86,6 +89,11 @@ object ModelDownloader {
             if (!temp.renameTo(target)) {
                 temp.delete()
                 return@withContext Result(null, "모델 파일을 저장하지 못했습니다.")
+            }
+            // 예전 0.5B 모델이 남아 있으면 지워 폰 용량을 돌려줍니다.
+            try {
+                File(folder(context), LEGACY_MODEL_NAME).takeIf { it.isFile }?.delete()
+            } catch (e: Exception) {
             }
             Result(target, null)
         } catch (e: Exception) {

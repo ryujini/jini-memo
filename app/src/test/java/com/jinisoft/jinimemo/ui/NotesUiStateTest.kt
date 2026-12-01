@@ -61,4 +61,47 @@ class NotesUiStateTest {
         assertTrue(saved.editingSaved)
         assertFalse(draft.editingSaved)
     }
+
+    @Test
+    fun `잠긴 메모는 암호를 물어야 열린다`() {
+        val locked = Note(id = "9", title = "잠긴 메모", locked = true, pinHash = "salt:hash", updatedAt = 500)
+        val state = NotesUiState(notes = listOf(locked), selectedId = "1")
+
+        assertTrue(state.requiresPin(locked))
+        assertTrue(state.copy(unlockedIds = setOf("9")).requiresPin(locked).not())
+        assertFalse(state.requiresPin(locked.copy(locked = false)))
+    }
+
+    @Test
+    fun `방금 잠근 메모는 풀어 둔 목록에서 빠져 다시 열 때 암호를 묻는다`() {
+        val locked = Note(id = "9", title = "잠긴 메모", locked = true, pinHash = "salt:hash", updatedAt = 500)
+        // 목록에서 열어 암호를 풀어 둔 상태에서, 다시 잠금을 걸면
+        val unlocked = NotesUiState(notes = listOf(locked), unlockedIds = setOf("9", "2"))
+        assertFalse(unlocked.requiresPin(locked))
+
+        val afterLock = unlocked.copy(unlockedIds = unlocked.unlockedAfterLock("9"))
+        assertEquals(setOf("2"), afterLock.unlockedIds)
+        assertTrue(afterLock.requiresPin(locked))
+    }
+
+    @Test
+    fun `드라이브에서 처음 불러오는 동안 로딩을 표시한다`() {
+        assertFalse(NotesUiState().loadingFromDrive)
+
+        val loading = NotesUiState(
+            accountEmail = "a@b.com",
+            syncState = SyncState.SYNCING,
+            loadingFromDrive = true,
+        )
+        assertTrue(loading.loadingFromDrive)
+    }
+
+    @Test
+    fun `잠긴 메모는 편집 화면에서도 내용을 가린다`() {
+        val locked = NotesUiState(selectedId = "9", locked = true, pinHash = "salt:hash")
+        assertFalse(locked.currentReadable)
+
+        val unlocked = locked.copy(unlockedIds = setOf("9"))
+        assertTrue(unlocked.currentReadable)
+    }
 }

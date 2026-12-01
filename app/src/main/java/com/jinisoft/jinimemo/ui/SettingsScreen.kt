@@ -185,7 +185,7 @@ fun SettingsScreen(
                     model = AiModel.ON_DEVICE,
                     current = state.aiModel,
                     title = "온디바이스",
-                    description = "폰에 내려받은 AI 모델(MediaPipe LLM Inference)로 폰 안에서만 요약합니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
+                    description = "폰에 내려받은 Qwen2.5-1.5B 모델(MediaPipe LLM Inference)로 폰 안에서만 요약합니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
                     onSelect = onAiModel,
                 )
                 if (state.aiModel == AiModel.ON_DEVICE) {

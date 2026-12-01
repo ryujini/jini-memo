@@ -177,22 +177,20 @@ fun HandwritingCanvas(
         }
 
         lassoPoints.toList().takeIf { it.size >= 2 }?.let { points ->
+            // 손가락이 지나간 궤적을 점선(......)으로 그대로 보여 줍니다.
+            // 원으로 닫거나 안을 칠하지 않아, 그린 모양이 그대로 보입니다.
             val path = Path()
             points.forEachIndexed { index, point ->
                 if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
             }
-            path.close()
-            drawPath(
-                path = path,
-                color = lassoColor.copy(alpha = 0.12f),
-                style = androidx.compose.ui.graphics.drawscope.Fill,
-            )
             drawPath(
                 path = path,
                 color = lassoColor,
                 style = Stroke(
-                    width = 2f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f)),
+                    width = 2.5f * density.density,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(1f, 6f * density.density)),
                 ),
             )
         }
@@ -282,11 +280,6 @@ fun InkToolbar(
                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        "올가미로 고른 손글씨",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClearSelection) { Text("선택 해제") }
                     FilledTonalButton(onClick = onConvertSelection, enabled = !busy) {

@@ -68,11 +68,10 @@ data class SummaryDialog(
     val error: String? = null,
 )
 
-/** 손글씨·사진 글자 읽기 팝업. */
+/** 손글씨에서 읽은 글자를 보여 주는 팝업. */
 data class OcrDialog(
     val noteId: String,
     val loading: Boolean = true,
-    val source: String = "",
     val text: String? = null,
     val error: String? = null,
 )
@@ -99,6 +98,8 @@ data class NotesUiState(
     val signingIn: Boolean = false,
     val syncState: SyncState = SyncState.IDLE,
     val syncMessage: String? = null,
+    /** 드라이브에서 메모를 처음 불러오는 중(로그인·앱 시작 직후). 화면에 로딩을 보여 줍니다. */
+    val loadingFromDrive: Boolean = false,
     val savedAt: Long? = null,
     val message: String? = null,
     /** 드라이브 동의 화면을 띄워야 할 때 채워집니다. */
@@ -159,6 +160,12 @@ data class NotesUiState(
     val currentReadable: Boolean
         get() = !currentLocked || selectedId == null || selectedId in unlockedIds
 
+    /** 이 메모를 열 때 암호를 물어야 하는지. 잠긴 메모라도 이번에 이미 푼 메모면 묻지 않습니다. */
+    fun requiresPin(note: Note): Boolean = note.isLocked && note.id !in unlockedIds
+
+    /** 잠금을 건 메모는 '이번에 푼 메모'에서 빼야, 다시 열 때 암호를 묻습니다. */
+    fun unlockedAfterLock(noteId: String): Set<String> = unlockedIds - noteId
+
     val hasHandwriting: Boolean get() = strokes.isNotEmpty()
 
     val syncLabel: String
@@ -198,6 +205,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private var saveJob: Job? = null
     private var inkOcrJob: Job? = null
     private var settings: AppSettings = AppSettings()
+    /** 드라이브에서 처음 불러오는 중인지. 다 불러오면 화면의 로딩 표시를 감춥니다. */
+    private var initialSyncPending = false
 
     private val tts = NoteTts(app) { speaking, voice, error ->
         _state.update { it.copy(ttsSpeaking = speaking, ttsVoice = voice) }
@@ -209,7 +218,14 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         drive = DriveClient(tokenProvider = { forceRefresh -> googleAuth.currentToken(forceRefresh) }),
         onLocalChanged = { reload() },
         onState = { syncState, message ->
-            _state.update { it.copy(syncState = syncState, syncMessage = message) }
+            if (syncState != SyncState.SYNCING) initialSyncPending = false
+            _state.update {
+                it.copy(
+                    syncState = syncState,
+                    syncMessage = message,
+                    loadingFromDrive = initialSyncPending,
+                )
+            }
         },
     )
 
@@ -231,7 +247,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     // 앱을 다시 열었을 때: 이미 동의한 계정이면 조용히 토큰을 받아 동기화를 이어 갑니다.
                     googleAuth.currentToken()
-                    sync.start()
+                    beginSync()
                 } catch (e: DriveConsentRequired) {
                     _state.update {
                         it.copy(
@@ -259,7 +275,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 목록에서 메모를 고르면 편집 화면으로 넘어가며 목록이 닫힙니다. 잠긴 메모는 암호를 먼저 묻습니다. */
     fun selectNote(id: String) {
         val note = _state.value.notes.firstOrNull { it.id == id } ?: return
-        if (note.isLocked && id !in _state.value.unlockedIds) {
+        if (_state.value.requiresPin(note)) {
             _state.update { it.copy(pinPrompt = PinPrompt(noteId = id, mode = PinMode.OPEN, title = NoteText.displayTitle(note))) }
             return
         }
@@ -275,6 +291,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 selectedId = UUID.randomUUID().toString(),
+                // 잠긴 메모를 떠나면 풀어 둔 표시도 지워, 다시 열 때 암호를 묻게 합니다.
+                unlockedIds = it.unlockedIds - (it.selectedId ?: ""),
                 title = "",
                 content = "",
                 strokes = emptyList(),
@@ -329,13 +347,27 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     // -- 편집 -------------------------------------------------------------
 
     fun setTitle(value: String) {
+        // 새 메모 상태(아직 ID 없음)에서 바로 글을 쓰면 이때 ID 를 만들어 저장·목록에 올립니다.
+        ensureEditingId()
         _state.update { it.copy(title = value) }
         scheduleSave()
     }
 
     fun setContent(value: String) {
+        ensureEditingId()
         _state.update { it.copy(content = value) }
         scheduleSave()
+    }
+
+    /**
+     * 지금 편집 중인 메모의 ID. 앱을 처음 열었거나 새 메모를 연 직후처럼 ID 가 비어 있으면
+     * 바로 새 UUID 를 만들어 둡니다. 그래야 `+` 를 누르지 않고 글을 써도 저장됩니다.
+     */
+    private fun ensureEditingId(): String {
+        _state.value.selectedId?.let { return it }
+        val id = UUID.randomUUID().toString()
+        _state.update { it.copy(selectedId = id) }
+        return id
     }
 
     /** 글/손글씨 전환. 손글씨로 넘어가면 키보드를 닫습니다. */
@@ -367,8 +399,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun persistNow() {
         saveJob?.cancel()
         saveJob = null
+        // 첫 진입·새 메모 상태에서도 저장이 건너뛰지 않게 ID 를 먼저 확보합니다.
+        val id = ensureEditingId()
         val current = _state.value
-        val id = current.selectedId ?: return
         val inkJson = if (current.strokes.isEmpty()) "" else Ink.encode(current.strokes)
         if (current.title.isBlank() && current.content.isBlank() && inkJson.isBlank() &&
             current.ocrText.isBlank() && current.image.isBlank() && !current.editingSaved
@@ -419,6 +452,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 획 하나를 그었을 때. */
     fun addStroke(stroke: InkStroke) {
         if (!stroke.isDrawable) return
+        ensureEditingId()
         _state.update { it.copy(strokes = it.strokes + stroke, selectedStrokes = emptySet()) }
         persist()
         scheduleInkOcr()
@@ -496,9 +530,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val current = _state.value
         val noteId = current.selectedId ?: return
         if (showDialog) {
-            _state.update {
-                it.copy(ocrDialog = OcrDialog(noteId = noteId, loading = true, source = "손글씨"))
-            }
+            _state.update { it.copy(ocrDialog = OcrDialog(noteId = noteId, loading = true)) }
         } else {
             _state.update { it.copy(busyLabel = "손글씨를 글자로 읽는 중…") }
         }
@@ -516,9 +548,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } else {
                 val answer = OfflineText.readHandwriting(getApplication(), strokes) { status ->
-                    if (showDialog) {
-                        _state.update { s -> s.copy(ocrDialog = s.ocrDialog?.copy(source = status)) }
-                    } else {
+                    if (!showDialog) {
                         _state.update { it.copy(busyLabel = status) }
                     }
                 }
@@ -541,7 +571,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                         ocrDialog = OcrDialog(
                             noteId = noteId,
                             loading = false,
-                            source = if (useGemini) "제미나이 API" else "폰 안 인식(ML Kit)",
                             text = text,
                             error = if (text.isNullOrBlank()) result.error else null,
                         )
@@ -647,13 +676,24 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         val hash = Pin.create(pin)
         viewModelScope.launch {
-            if (prompt.noteId == _state.value.selectedId) persistNow()
+            val wasSelected = prompt.noteId == _state.value.selectedId
+            if (wasSelected) persistNow()
             updateNote(prompt.noteId) { it.copy(locked = true, pinHash = hash) }
-            _state.update { it.copy(pinPrompt = null) }
-            if (_state.value.selectedId == prompt.noteId) {
-                _state.update { it.copy(locked = true, pinHash = hash, unlockedIds = it.unlockedIds + prompt.noteId) }
+            // 잠근 메모는 '이번에 푼 메모'에서 뺍니다. 넣어 두면 다시 눌렀을 때 암호를 묻지 않습니다.
+            _state.update { s ->
+                s.copy(
+                    pinPrompt = null,
+                    unlockedIds = s.unlockedAfterLock(prompt.noteId),
+                    locked = if (wasSelected) true else s.locked,
+                    pinHash = if (wasSelected) hash else s.pinHash,
+                )
             }
-            _state.update { it.copy(message = "메모를 암호로 잠갔습니다. 목록에 자물쇠가 표시됩니다.") }
+            if (wasSelected) {
+                // 잠그자마자 내용이 그대로 보이지 않도록 편집 화면을 비우고 새 메모로 넘어갑니다.
+                _state.update { it.copy(selectedId = null) }
+                newNote()
+            }
+            _state.update { it.copy(message = "메모를 암호로 잠갔습니다. 다시 열려면 암호가 필요합니다.") }
         }
     }
 
@@ -703,7 +743,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 목록에서 꾹 눌러 AI 요약. 결과는 팝업으로 보여 주고, 적용을 누르면 본문이 바뀝니다. */
     fun summarizeNote(noteId: String) {
         val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
-        if (note.isLocked && noteId !in _state.value.unlockedIds) {
+        if (_state.value.requiresPin(note)) {
             _state.update {
                 it.copy(
                     pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.OPEN, title = NoteText.displayTitle(note)),
@@ -788,17 +828,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeOcrDialog() = _state.update { it.copy(ocrDialog = null) }
 
-    /** 읽어 낸 글자를 본문 끝에 붙입니다. */
-    fun appendOcrToContent() {
-        val text = _state.value.ocrDialog?.text ?: return
-        if (_state.value.content.isBlank()) {
-            _state.update { it.copy(content = text, ocrDialog = null) }
-        } else {
-            _state.update { it.copy(content = it.content.trimEnd() + "\n" + text, ocrDialog = null) }
-        }
-        persist()
-    }
-
     // -- 읽어 주기 ---------------------------------------------------------
 
     /** 본문(+손글씨·사진에서 읽은 글자)을 읽어 줍니다. 다시 누르면 멈춥니다. */
@@ -845,7 +874,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(geminiKeySet = settings.geminiReady) }
     }
 
-    /** 온디바이스 모델을 내려받습니다(기본 Qwen2.5-0.5B, 약 550MB). */
+    /** 온디바이스 모델을 내려받습니다(기본 Qwen2.5-1.5B, 약 1.6GB). */
     fun downloadOnDeviceModel() {
         if (_state.value.downloadingModel) return
         _state.update { it.copy(downloadingModel = true, modelProgress = "0%") }
@@ -969,7 +998,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update {
                         it.copy(signingIn = false, message = "${user.email} 계정으로 로그인했습니다. 메모가 내 드라이브에 저장됩니다.")
                     }
-                    sync.start()
+                    beginSync()
                 } catch (consent: DriveConsentRequired) {
                     _state.update { it.copy(signingIn = false, pendingConsent = consent.intentSender) }
                 } catch (drive: Exception) {
@@ -1004,7 +1033,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 googleAuth.ensureDriveAccess(activity)
-                sync.start()
+                beginSync()
                 _state.update { it.copy(signingIn = false, message = "드라이브 동기화를 다시 시작했습니다.") }
             } catch (e: DriveConsentRequired) {
                 _state.update { it.copy(signingIn = false, pendingConsent = e.intentSender) }
@@ -1024,7 +1053,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 googleAuth.currentToken(forceRefresh = true)
-                sync.start()
+                beginSync()
                 _state.update { it.copy(message = "드라이브 동기화를 시작했습니다.") }
             } catch (e: Exception) {
                 _state.update { it.copy(message = "동기화를 시작하지 못했습니다: ${e.message}") }
@@ -1042,6 +1071,16 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
 
+    /**
+     * 드라이브 동기화를 켜고, 처음 불러오는 동안 화면에 로딩을 보여 줍니다.
+     * 다 불러오면(SYNCING 을 벗어나면) 로딩 표시를 감춥니다.
+     */
+    private fun beginSync() {
+        initialSyncPending = true
+        _state.update { it.copy(loadingFromDrive = true) }
+        sync.start()
+    }
+
     /** 앱이 다시 앞으로 나올 때 다른 폰의 변경을 확인합니다. */
     fun refreshNow() {
         if (_state.value.accountEmail != null) sync.pullNow()
@@ -1058,10 +1097,17 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 고른 메모의 내용을 편집 화면 상태로 옮깁니다. */
     private fun applyNote(note: Note) {
         if (_state.value.selectedId != note.id) stopTts()
+        val previousId = _state.value.selectedId
         val strokes = Ink.decode(note.ink)
         _state.update {
             it.copy(
                 selectedId = note.id,
+                // 잠긴 메모를 떠나면 풀어 둔 표시도 지워, 다시 열 때 암호를 묻게 합니다.
+                unlockedIds = if (previousId != null && previousId != note.id) {
+                    it.unlockedIds - previousId
+                } else {
+                    it.unlockedIds
+                },
                 title = note.title,
                 content = note.content,
                 ocrText = note.ocrText,
@@ -1107,9 +1153,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             _state.update {
                 if (selection == null) {
+                    // 고른 메모가 없으면 바로 새 메모를 열어 둡니다(첫 진입·원격 삭제 뒤).
                     it.copy(
                         notes = list,
-                        selectedId = null,
+                        selectedId = UUID.randomUUID().toString(),
                         title = "",
                         content = "",
                         ocrText = "",

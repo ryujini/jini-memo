@@ -12,7 +12,7 @@ import java.io.File
  * 온디바이스 AI (MediaPipe LLM Inference).
  *
  * 폰에 내려받은 모델 파일(.task / .bin)을 그대로 읽어 **폰 안에서만** 요약합니다.
- * 모델은 앱에 넣지 않고 설정에서 필요할 때 내려받습니다(기본 예: Qwen2.5-0.5B, 약 550MB).
+ * 기본 모델은 Qwen2.5-1.5B Instruct 이고, 앱에 넣지 않고 설정에서 필요할 때 내려받습니다.
  * 인터넷·API 키 없이 동작하고, 메모가 폰 밖으로 나가지 않습니다.
  */
 object OnDeviceLlm {
@@ -32,11 +32,10 @@ object OnDeviceLlm {
             mutex.withLock {
                 try {
                     val model = engineFor(context.applicationContext, modelPath)
-                    val prompt = "다음 메모를 한국어로 3문장 이내로 요약해 줘. " +
-                        "요약한 문장만 출력하고 다른 말은 하지 마.\n\n" + text.take(6000)
-                    val result = model.generateResponse(prompt).trim()
-                    if (result.isEmpty()) Answer(null, "온디바이스 모델이 빈 답을 보냈습니다.")
-                    else Answer(clean(result), null)
+                    val result = model.generateResponse(QwenPrompt.build(text)).trim()
+                    val answer = QwenPrompt.clean(result)
+                    if (answer.isEmpty()) Answer(null, "온디바이스 모델이 빈 답을 보냈습니다.")
+                    else Answer(answer, null)
                 } catch (e: Throwable) {
                     Answer(null, "온디바이스 모델로 요약하지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
                 }
@@ -61,18 +60,11 @@ object OnDeviceLlm {
         release()
         val options = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(modelPath)
-            .setMaxTokens(512)
+            .setMaxTokens(QwenPrompt.MAX_TOKENS)
             .build()
         val created = LlmInference.createFromOptions(context, options)
         engine = created
         loadedPath = modelPath
         return created
     }
-
-    /** 모델이 프롬프트를 그대로 되풀이하는 경우가 있어 앞의 지시문을 걷어 냅니다. */
-    private fun clean(text: String): String =
-        text.replace("\r\n", "\n")
-            .substringAfterLast("요약:", text)
-            .substringAfterLast("요약해 줘.", text)
-            .trim()
 }
