@@ -206,7 +206,7 @@ fun SettingsScreen(
                     model = AiModel.GEMINI,
                     current = state.aiModel,
                     title = "제미나이 API",
-                    description = "Gemini API 키를 넣으면 gemini-2.5-flash 모델로 더 자연스러운 요약과 손글씨·사진 글자 인식을 합니다. 키는 이 폰에만 저장됩니다.",
+                    description = "Gemini API 키를 넣으면 gemini-2.5-flash 모델로 더 자연스러운 요약과 손글씨·사진 글자 인식을 합니다. 키 칸을 비워 두면 앱에 들어 있는 기본 키로 동작합니다. 키는 이 폰에만 저장됩니다.",
                     onSelect = onAiModel,
                 )
                 if (state.aiModel == AiModel.GEMINI) {
@@ -379,8 +379,14 @@ private fun GeminiKeySection(state: NotesUiState, onSave: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(
-            if (state.geminiKeySet) "API 키가 저장되어 있습니다. 바꾸려면 새 키를 넣으세요."
-            else "AI Studio(ai.google.dev)에서 만든 API 키를 넣어 주세요.",
+            when {
+                state.geminiKeySet ->
+                    "내 API 키가 저장되어 있습니다. 바꾸려면 새 키를 넣으세요. 키를 지우면 앱에 들어 있는 기본 키로 돌아갑니다."
+                state.geminiBuiltIn ->
+                    "비워 두면 기본 내장 키 사용. 내 AI Studio 키를 넣으면 그 키를 먼저 씁니다."
+                else ->
+                    "AI Studio(ai.google.dev)에서 만든 API 키를 넣어 주세요."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -400,6 +406,16 @@ private fun GeminiKeySection(state: NotesUiState, onSave: (String) -> Unit) {
                 TextButton(onClick = { onSave("") }) { Text("키 지우기") }
             }
         }
+        // 지금 실제로 어느 키로 동작하는지 한 줄로 보여 줍니다.
+        Text(
+            when {
+                state.geminiKeySet -> "지금은 내가 넣은 키로 동작합니다."
+                state.geminiBuiltIn -> "지금은 기본 내장 키로 동작합니다."
+                else -> "지금은 쓸 수 있는 키가 없어 제미나이를 부를 수 없습니다."
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

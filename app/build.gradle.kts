@@ -20,8 +20,17 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.1.4"
+        versionCode = 7
+        versionName = "1.1.5"
+
+        // 내장 Gemini 키. 공개 저장소에 키 원문을 적지 않으려고, CI(GitHub Actions)가
+        // secret(GEMINI_API_KEY)을 환경변수로 넘겨 줄 때만 빌드에 들어갑니다.
+        // 넘겨 주지 않으면 빈 값이라, 설정에 넣은 사용자 키만 씁니다.
+        buildConfigField(
+            "String",
+            "GEMINI_API_KEY",
+            "\"${System.getenv("GEMINI_API_KEY").orEmpty().trim()}\"",
+        )
 
         // google-services.json 의 웹 클라이언트 ID 가 없을 때 쓰는 대비값.
         // (google-services 플러그인이 default_web_client_id 리소스를 만들어 주면 그 값이 우선입니다)

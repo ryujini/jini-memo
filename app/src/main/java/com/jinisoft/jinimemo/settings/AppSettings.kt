@@ -1,6 +1,32 @@
 package com.jinisoft.jinimemo.settings
 
 import android.content.Context
+import com.jinisoft.jinimemo.BuildConfig
+
+/**
+ * 빌드에 심어 둔 기본 Gemini 키.
+ *
+ * 공개 저장소에 키 원문을 적지 않으려고, GitHub Actions secret(`GEMINI_API_KEY`)을
+ * 빌드할 때만 [BuildConfig.GEMINI_API_KEY] 로 넣습니다. secret 이 없으면 빈 값입니다.
+ */
+object BuiltInGeminiKey {
+    /** 빌드에 기본 키가 들어 있는지. */
+    val present: Boolean get() = value.isNotBlank()
+
+    /** 빌드에 들어 있는 기본 키(없으면 빈 값). */
+    val value: String get() = BuildConfig.GEMINI_API_KEY.trim()
+}
+
+/**
+ * 실제 Gemini 호출에 쓸 키.
+ *
+ * 설정에 사용자가 넣어 둔 키가 있으면 그 키를 먼저 쓰고, 비어 있으면 빌드에 넣어 둔
+ * [builtInKey] 를 씁니다. 설정에서 키를 지우면 다시 기본 키로 돌아갑니다.
+ */
+fun effectiveGeminiKey(savedKey: String, builtInKey: String): String {
+    val saved = savedKey.trim()
+    return if (saved.isNotBlank()) saved else builtInKey.trim()
+}
 
 /** 설정에서 고르는 AI 모델. */
 enum class AiModel(val label: String) {
@@ -56,7 +82,17 @@ data class AppSettings(
      */
     val widgetNoteId: String = "",
 ) {
-    val geminiReady: Boolean get() = geminiKey.isNotBlank()
+    /** 설정에 내 키가 저장되어 있는지. */
+    val geminiKeySaved: Boolean get() = geminiKey.isNotBlank()
+
+    /** 빌드에 들어 있는 기본 키가 있는지. */
+    val geminiBuiltIn: Boolean get() = BuiltInGeminiKey.present
+
+    /** 지금 Gemini 를 부를 때 실제로 쓰는 키(내 키가 비어 있으면 기본 내장 키). */
+    val activeGeminiKey: String get() = effectiveGeminiKey(geminiKey, BuiltInGeminiKey.value)
+
+    /** 지금 Gemini 를 바로 쓸 수 있는지(내 키 또는 기본 내장 키). */
+    val geminiReady: Boolean get() = activeGeminiKey.isNotBlank()
     val onDeviceReady: Boolean get() = onDeviceModelPath.isNotBlank()
 }
 

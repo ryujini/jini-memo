@@ -15,15 +15,34 @@ import java.util.concurrent.TimeUnit
  *
  * 설정에서 '제미나이 API' 를 고르고 API 키를 넣으면 요약과 손글씨/사진 글자 인식을
  * `gemini-2.5-flash` 로 처리합니다. 키는 폰(SharedPreferences)에만 있고 개발자 서버로 보내지 않습니다.
+ *
+ * v1.1.5 부터는 설정의 키 칸이 비어 있으면 앱에 넣어 둔 기본 키를 대신 씁니다(호출하는 쪽에서
+ * `AppSettings.activeGeminiKey` 를 넘깁니다).
  */
 object GeminiClient {
 
+    /** 먼저 쓰는 모델. */
     const val MODEL = "gemini-2.5-flash"
+
+    /**
+     * [MODEL] 을 이 키로 더 이상 쓸 수 없을 때(404 "no longer available"·없는 모델) 차례로 시도하는 모델.
+     *
+     * 2026-12-01 확인: 새로 만든 키는 `gemini-2.5-flash` 에서 404("no longer available to new users")가
+     * 나고 `gemini-3.5-flash-lite` 는 정상 응답합니다. 예전 키는 2.5 로도 되므로 순서는 2.5 가 먼저입니다.
+     */
+    val FALLBACK_MODELS = listOf("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+
+    /** 이번 호출에 차례로 시도할 모델(첫 모델부터). */
+    val models: List<String> get() = (listOf(MODEL) + FALLBACK_MODELS).distinct()
+
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 
     data class Answer(val text: String?, val error: String?) {
         val ok: Boolean get() = !text.isNullOrBlank()
     }
+
+    /** 모델 하나를 부른 결과. [modelMissing] 이면 다른 모델로 다시 해 볼 수 있습니다. */
+    private data class Attempt(val text: String?, val error: String?, val modelMissing: Boolean)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -58,47 +77,68 @@ object GeminiClient {
     private suspend fun ask(apiKey: String, prompt: String, imagePng: ByteArray?): Answer =
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank()) return@withContext Answer(null, "설정에서 제미나이 API 키를 먼저 넣어 주세요.")
-            val parts = JSONArray().put(JSONObject().put("text", prompt))
-            if (imagePng != null) {
-                parts.put(
-                    JSONObject().put(
-                        "inline_data",
-                        JSONObject()
-                            .put("mime_type", "image/png")
-                            .put("data", android.util.Base64.encodeToString(imagePng, android.util.Base64.NO_WRAP)),
-                    )
-                )
-            }
-            val body = JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
-                .put(
-                    "generationConfig",
-                    JSONObject().put("temperature", 0.2).put("maxOutputTokens", 2048),
-                )
-                .toString()
-
-            val url = "$ENDPOINT/$MODEL:generateContent"
-            val request = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", apiKey)
-                .header("Content-Type", "application/json; charset=utf-8")
-                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            try {
-                client.newCall(request).execute().use { response ->
-                    val raw = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        return@withContext Answer(null, errorMessage(response.code, raw))
-                    }
-                    val text = extractText(raw)
-                    if (text.isBlank()) Answer(null, "제미나이 API 가 빈 답을 보냈습니다.") else Answer(text, null)
+            val body = requestBody(prompt, imagePng)
+            var last = Attempt(null, "제미나이 API 를 부르지 못했습니다.", modelMissing = false)
+            for (model in models) {
+                val attempt = call(apiKey, model, body)
+                // 404(모델 없음)만 다음 모델로 넘어갑니다. 키·한도·연결 문제는 모델을 바꿔도 같습니다.
+                if (!attempt.modelMissing || attempt.text != null) {
+                    return@withContext Answer(attempt.text, attempt.error)
                 }
-            } catch (e: Exception) {
-                Answer(null, "제미나이 API 에 연결하지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
+                last = attempt
             }
+            Answer(last.text, last.error)
         }
 
-    private fun errorMessage(code: Int, raw: String): String {
+    private fun requestBody(prompt: String, imagePng: ByteArray?): String {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        if (imagePng != null) {
+            parts.put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject()
+                        .put("mime_type", "image/png")
+                        .put("data", android.util.Base64.encodeToString(imagePng, android.util.Base64.NO_WRAP)),
+                )
+            )
+        }
+        return JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            .put(
+                "generationConfig",
+                JSONObject().put("temperature", 0.2).put("maxOutputTokens", 2048),
+            )
+            .toString()
+    }
+
+    private fun call(apiKey: String, model: String, body: String): Attempt {
+        val url = "$ENDPOINT/$model:generateContent"
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    Attempt(null, errorMessage(response.code, raw, model), modelMissing = response.code == 404)
+                } else {
+                    val text = extractText(raw)
+                    if (text.isBlank()) {
+                        Attempt(null, "제미나이 API 가 빈 답을 보냈습니다.", modelMissing = false)
+                    } else {
+                        Attempt(text, null, modelMissing = false)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Attempt(null, "제미나이 API 에 연결하지 못했습니다: ${e.message ?: e.javaClass.simpleName}", false)
+        }
+    }
+
+    private fun errorMessage(code: Int, raw: String, model: String): String {
         val detail = try {
             JSONArray().let {
                 JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
@@ -109,7 +149,7 @@ object GeminiClient {
         val hint = when (code) {
             400 -> "API 키가 올바르지 않거나 요청 형식이 잘못되었습니다."
             401, 403 -> "API 키가 이 모델을 쓸 권한이 없습니다. AI Studio 에서 키와 API 사용 설정을 확인해 주세요."
-            404 -> "이 모델($MODEL)을 이 키로 쓸 수 없습니다."
+            404 -> "이 모델($model)을 이 키로 쓸 수 없습니다."
             429 -> "오늘 쓸 수 있는 무료 한도를 넘었습니다. 잠시 뒤 다시 시도해 주세요."
             else -> "제미나이 API 오류($code)"
         }

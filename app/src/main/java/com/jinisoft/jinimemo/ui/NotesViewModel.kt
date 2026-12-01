@@ -138,7 +138,10 @@ data class NotesUiState(
     // -- AI · 설정 · 업데이트 --------------------------------------------
     val aiModel: AiModel = AiModel.BASIC,
     val theme: ThemeMode = ThemeMode.LIGHT,
+    /** 설정에 내가 저장해 둔 제미나이 키가 있는지(키 지우기 단추·안내문). */
     val geminiKeySet: Boolean = false,
+    /** 앱을 빌드할 때 넣어 둔 기본 제미나이 키가 있는지. */
+    val geminiBuiltIn: Boolean = false,
     val downloadingModel: Boolean = false,
     val modelProgress: String? = null,
     /** 진행률 막대에 쓸 값(0~1). 전체 크기를 모르면 null. */
@@ -273,7 +276,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 theme = settings.theme,
                 aiModel = settings.aiModel,
-                geminiKeySet = settings.geminiReady,
+                geminiKeySet = settings.geminiKeySaved,
+                geminiBuiltIn = settings.geminiBuiltIn,
                 modelStatus = modelStore.status(),
                 widgetNoteId = settings.widgetNoteId,
             )
@@ -652,7 +656,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                             AiAnswer(null, "손글씨 그림을 만들지 못했습니다.")
                         } else {
                             val png = InkImage.toPng(bitmap)
-                            val answer = GeminiClient.readInk(settings.geminiKey, png)
+                            val answer = GeminiClient.readInk(settings.activeGeminiKey, png)
                             AiAnswer(answer.text, answer.error)
                         }
                     } else {
@@ -764,7 +768,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     if (bitmap == null) {
                         AiAnswer(null, null)
                     } else if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
-                        val result = GeminiClient.readImage(settings.geminiKey, ImageStore.toPng(bitmap))
+                        val result = GeminiClient.readImage(settings.activeGeminiKey, ImageStore.toPng(bitmap))
                         AiAnswer(result.text, result.error)
                     } else {
                         val result = OfflineText.readImage(bitmap)
@@ -962,9 +966,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
         val model = _state.value.aiModel
         // 고른 모델이 지금 실제로 쓸 수 있는지(모델 파일·API 키)를 함께 봅니다.
+        // API 키는 내가 넣은 키가 먼저, 비어 있으면 앱에 넣어 둔 기본 키를 씁니다.
         val plan = AiRouting.plan(
             model = model,
-            geminiKey = settings.geminiKey,
+            geminiKey = settings.activeGeminiKey,
             onDeviceReady = modelStore.ready(),
         )
         _state.update {
@@ -1073,7 +1078,13 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     fun setGeminiKey(key: String) {
         settings = settings.copy(geminiKey = key.trim())
         settingsStore.save(settings)
-        _state.update { it.copy(geminiKeySet = settings.geminiReady) }
+        // 키를 지우면(빈 값) 다시 앱에 넣어 둔 기본 키로 돌아갑니다.
+        _state.update {
+            it.copy(
+                geminiKeySet = settings.geminiKeySaved,
+                geminiBuiltIn = settings.geminiBuiltIn,
+            )
+        }
     }
 
     // -- 온디바이스 모델(다른 지니 앱과 나눠 씀) -------------------------------
@@ -1210,7 +1221,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         if (problem != null) return AiAnswer(null, problem)
         return when (plan.engine) {
             AiRouting.Engine.GEMINI -> {
-                val result = GeminiClient.summarize(settings.geminiKey, source)
+                val result = GeminiClient.summarize(settings.activeGeminiKey, source)
                 AiAnswer(result.text, result.error)
             }
             AiRouting.Engine.ON_DEVICE -> {
