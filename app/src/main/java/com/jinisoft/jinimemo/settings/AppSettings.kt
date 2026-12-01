@@ -7,8 +7,16 @@ enum class AiModel(val label: String) {
     /** API 키·모델 다운로드 없이 바로 동작(자체 요약 + ML Kit 손글씨 인식 + 기기 TTS). */
     BASIC("기본"),
 
-    /** 폰 안에 내려받은 온디바이스 모델(MediaPipe LLM Inference). 요약을 폰에서 직접 합니다. */
-    ON_DEVICE("온디바이스"),
+    /**
+     * 폰에 받아 둔 Gemma 4 모델(MediaPipe LLM Inference)로 폰 안에서 요약합니다.
+     * 같은 서명 키의 다른 지니 앱과 모델 파일을 나눠 씁니다(설정 › AI 모델).
+     */
+    ON_DEVICE("온디바이스 Gemma 4"),
+
+    /**
+     * 이 앱에만 두는 큰 온디바이스 모델(Qwen2.5-1.5B). 지니 앱끼리 나눠 쓰지 않습니다.
+     */
+    ON_DEVICE_QWEN("온디바이스 Qwen 1.5B"),
 
     /** Gemini API 키를 넣고 고품질 요약·손글씨/사진 인식을 씁니다. */
     GEMINI("제미나이 API"),

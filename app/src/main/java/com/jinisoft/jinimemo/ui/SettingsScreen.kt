@@ -23,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +48,7 @@ import com.jinisoft.jinimemo.BuildConfig
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.SyncState
+import com.jinisoft.jinimemo.model.ModelStore
 import com.jinisoft.jinimemo.update.ModelDownloader
 import com.jinisoft.jinimemo.update.UpdateChecker
 
@@ -62,6 +64,11 @@ fun SettingsScreen(
     onAiModel: (AiModel) -> Unit,
     onGeminiKey: (String) -> Unit,
     onTheme: (ThemeMode) -> Unit,
+    onRefreshModel: () -> Unit,
+    onImportSharedModel: () -> Unit,
+    onDownloadGemmaModel: (String) -> Unit,
+    onDeleteGemmaModel: () -> Unit,
+    onImportGemmaModel: () -> Unit,
     onDownloadModel: () -> Unit,
     onDeleteModel: () -> Unit,
     onImportModel: () -> Unit,
@@ -184,11 +191,28 @@ fun SettingsScreen(
                 ModelOption(
                     model = AiModel.ON_DEVICE,
                     current = state.aiModel,
-                    title = "온디바이스",
-                    description = "폰에 내려받은 Qwen2.5-1.5B 모델(MediaPipe LLM Inference)로 폰 안에서만 요약합니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
+                    title = "온디바이스 Gemma 4",
+                    description = "폰에 받아 둔 Gemma 4 모델(MediaPipe LLM Inference)로 폰 안에서만 요약합니다. 다른 지니 앱(브라우저·장기·자막·포토)이 이미 받아 둔 모델이 있으면 다시 받지 않고 그대로 가져와 씁니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
                     onSelect = onAiModel,
                 )
                 if (state.aiModel == AiModel.ON_DEVICE) {
+                    SharedGemmaSection(
+                        state = state,
+                        onRefresh = onRefreshModel,
+                        onImportShared = onImportSharedModel,
+                        onDownload = onDownloadGemmaModel,
+                        onImport = onImportGemmaModel,
+                        onDelete = onDeleteGemmaModel,
+                    )
+                }
+                ModelOption(
+                    model = AiModel.ON_DEVICE_QWEN,
+                    current = state.aiModel,
+                    title = "온디바이스 Qwen 1.5B",
+                    description = "이 앱에만 받아 두는 큰 모델(Qwen2.5-1.5B Instruct, 약 1.6GB)로 요약합니다. 지니 앱끼리 나눠 쓰지 않으므로 앱마다 따로 받습니다. 더 자연스러운 문장을 원할 때 고르세요.",
+                    onSelect = onAiModel,
+                )
+                if (state.aiModel == AiModel.ON_DEVICE_QWEN) {
                     OnDeviceModelSection(
                         state = state,
                         onDownload = onDownloadModel,
@@ -268,6 +292,99 @@ fun SettingsScreen(
                 SettingRow("개발자 서버", "사용 안 함")
             }
         }
+    }
+}
+
+@Composable
+private fun SharedGemmaSection(
+    state: NotesUiState,
+    onRefresh: () -> Unit,
+    onImportShared: () -> Unit,
+    onDownload: (String) -> Unit,
+    onImport: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var url by remember { mutableStateOf(ModelStore.DEFAULT_URL) }
+    val status = state.modelStatus
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "모델: ${status.summary}",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = if (status.ready) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = onRefresh, enabled = !state.downloadingModel) { Text("다시 확인") }
+        }
+
+        if (state.downloadingModel) {
+            val percent = state.modelPercent
+            if (percent != null) {
+                LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            Text(state.modelProgress ?: "준비 중…", style = MaterialTheme.typography.bodySmall)
+        }
+
+        if (!status.ready) {
+            state.sharedModel?.let { shared ->
+                Text(
+                    "다른 지니 앱(${shared.label})이 나눠 줄 모델이 있습니다 · ${shared.sizeLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                TextButton(onClick = onImportShared, enabled = !state.downloadingModel) {
+                    Text("지금 가져오기 (다시 받지 않음)")
+                }
+            }
+            Text(
+                "처음 한 번만 내려받으면(약 555MB) 같은 서명 키의 다른 지니 앱(브라우저·장기·자막·포토)과 함께 씁니다. 한 앱이 받아 두면 나머지는 다시 받지 않습니다.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("모델 주소", style = MaterialTheme.typography.labelSmall) },
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onDownload(url) }, enabled = !state.downloadingModel) {
+                    Text("내려받기")
+                }
+                TextButton(onClick = onImport, enabled = !state.downloadingModel) {
+                    Text("기기에 받은 파일 불러오기")
+                }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "다른 지니 앱(브라우저·장기·자막·포토)도 이 모델을 함께 씁니다.",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onDelete, enabled = !state.downloadingModel) {
+                    Text("모델 지우기", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        Text(
+            "Gemma 4 가 응답하지 않으면 위의 '기본'으로 바꿔 폰 안 요약을 그대로 쓸 수 있습니다.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -8,6 +8,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jinisoft.jinimemo.ai.AiRouting
 import com.jinisoft.jinimemo.ai.GeminiClient
 import com.jinisoft.jinimemo.ai.ImageStore
 import com.jinisoft.jinimemo.ai.InkImage
@@ -23,6 +24,10 @@ import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.data.NotesLocalStore
 import com.jinisoft.jinimemo.data.Pin
 import com.jinisoft.jinimemo.drive.DriveClient
+import com.jinisoft.jinimemo.model.ModelShare
+import com.jinisoft.jinimemo.model.ModelStatus
+import com.jinisoft.jinimemo.model.ModelStore
+import com.jinisoft.jinimemo.model.SharedModel
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.AppSettings
 import com.jinisoft.jinimemo.settings.SettingsStore
@@ -132,6 +137,12 @@ data class NotesUiState(
     val onDeviceBytes: Long = 0L,
     val downloadingModel: Boolean = false,
     val modelProgress: String? = null,
+    /** 진행률 막대에 쓸 값(0~1). 전체 크기를 모르면 null. */
+    val modelPercent: Float? = null,
+    /** 폰에 있는 공유 Gemma 4 모델 상태(다른 지니 앱과 나눠 쓰는 모델). */
+    val modelStatus: ModelStatus = ModelStatus.NONE,
+    /** 다른 지니 앱이 나눠 줄 모델(있으면). */
+    val sharedModel: SharedModel? = null,
     val summary: SummaryDialog? = null,
     val ocrDialog: OcrDialog? = null,
     val update: UpdateUi = UpdateUi(),
@@ -168,6 +179,9 @@ data class NotesUiState(
 
     val hasHandwriting: Boolean get() = strokes.isNotEmpty()
 
+    /** 공유 Gemma 4 모델을 지금 쓸 수 있는지. */
+    val gemmaReady: Boolean get() = modelStatus.ready
+
     val syncLabel: String
         get() = when {
             accountEmail == null -> "이 폰에만 저장"
@@ -198,6 +212,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = NotesLocalStore(app)
     private val settingsStore = SettingsStore(app)
+    /** 다른 지니 앱과 나눠 쓰는 Gemma 4 모델 파일. */
+    private val modelStore = ModelStore(app)
     private val googleAuth = GoogleAuth(app)
     private val _state = MutableStateFlow(NotesUiState())
     val state: StateFlow<NotesUiState> = _state.asStateFlow()
@@ -231,6 +247,13 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         settings = settingsStore.load()
+        // v1.1.1 까지는 '온디바이스'가 이 앱에만 받는 Qwen 모델이었습니다.
+        // 그 모델을 이미 받아 둔 폰은 그대로 Qwen 으로 이어 가고(다시 받지 않게),
+        // 모델이 없는 폰만 공유 Gemma 4 로 안내합니다.
+        if (settings.aiModel == AiModel.ON_DEVICE && legacyQwenReady()) {
+            settings = settings.copy(aiModel = AiModel.ON_DEVICE_QWEN)
+            settingsStore.save(settings)
+        }
         _state.update {
             it.copy(
                 theme = settings.theme,
@@ -238,7 +261,13 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 geminiKeySet = settings.geminiReady,
                 onDeviceModelPath = settings.onDeviceModelPath,
                 onDeviceBytes = ModelDownloader.installedBytes(app),
+                modelStatus = modelStore.status(),
             )
+        }
+        when (settings.aiModel) {
+            // 공유 Gemma 4 를 고른 채 앱을 다시 열었으면, 폰에 모델이 없을 때 다른 지니 앱에서 바로 가져옵니다.
+            AiModel.ON_DEVICE -> prepareOnDevice()
+            else -> refreshSharedModel()
         }
         reload()
         googleAuth.currentUser?.let { user ->
@@ -755,13 +784,19 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         if (noteId == _state.value.selectedId) flush()
 
         val model = _state.value.aiModel
+        // 고른 모델이 지금 실제로 쓸 수 있는지(모델 파일·API 키)를 함께 봅니다.
+        val plan = AiRouting.plan(
+            model = model,
+            geminiKey = settings.geminiKey,
+            gemmaReady = modelStore.ready(),
+            qwenReady = legacyQwenReady(),
+        )
         _state.update {
             it.copy(
                 summary = SummaryDialog(
                     noteId = noteId,
                     loading = true,
-                    engine = if (model == AiModel.GEMINI) "제미나이 API (${GeminiClient.MODEL})"
-                    else if (model == AiModel.ON_DEVICE) "온디바이스 모델" else "기본 요약",
+                    engine = plan.label,
                 ),
             )
         }
@@ -778,25 +813,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return@launch
             }
-            val answer: AiAnswer = when (model) {
-                AiModel.GEMINI -> {
-                    if (!settings.geminiReady) {
-                        AiAnswer(null, "제미나이 API 키가 없습니다. 설정 > AI 모델에서 키를 넣어 주세요.")
-                    } else {
-                        val result = GeminiClient.summarize(settings.geminiKey, source)
-                        AiAnswer(result.text, result.error)
-                    }
-                }
-                AiModel.ON_DEVICE -> {
-                    if (!settings.onDeviceReady) {
-                        AiAnswer(null, "온디바이스 모델이 없습니다. 설정 > AI 모델에서 모델을 내려받아 주세요.")
-                    } else {
-                        val result = OnDeviceLlm.summarize(getApplication(), settings.onDeviceModelPath, source)
-                        AiAnswer(result.text, result.error)
-                    }
-                }
-                AiModel.BASIC -> AiAnswer(Summarizer.summarize(source), null)
-            }
+            val answer: AiAnswer = aiAnswer(plan, source)
             _state.update { current ->
                 current.copy(
                     summary = current.summary?.copy(
@@ -865,7 +882,21 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         settings = settings.copy(aiModel = model)
         settingsStore.save(settings)
         _state.update { it.copy(aiModel = model) }
-        if (model != AiModel.ON_DEVICE) OnDeviceLlm.release()
+        when (model) {
+            // 공유 Gemma 4: 폰에 모델이 있으면 바로 쓰고, 없으면 다른 지니 앱에서 다시 받지 않고 가져옵니다.
+            AiModel.ON_DEVICE -> prepareOnDevice()
+            AiModel.ON_DEVICE_QWEN -> refreshSharedModel()
+            else -> {
+                OnDeviceLlm.release()
+                refreshSharedModel()
+            }
+        }
+    }
+
+    /** 예전에 이 앱에만 받아 둔 Qwen 모델이 폰에 있는지. */
+    private fun legacyQwenReady(): Boolean {
+        val path = settings.onDeviceModelPath
+        return path.isNotBlank() && java.io.File(path).isFile && java.io.File(path).length() > 0
     }
 
     fun setGeminiKey(key: String) {
@@ -941,6 +972,178 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.save(settings)
         _state.update {
             it.copy(onDeviceModelPath = "", onDeviceBytes = 0L, message = "온디바이스 모델을 지웠습니다.")
+        }
+    }
+
+    // -- 공유 Gemma 4 모델(다른 지니 앱과 나눠 씀) ---------------------------
+
+    /** 폰에 있는 공유 모델 상태를 다시 읽습니다. */
+    fun refreshModelStatus() {
+        viewModelScope.launch {
+            val status = withContext(Dispatchers.IO) { modelStore.status() }
+            _state.update { it.copy(modelStatus = status) }
+        }
+    }
+
+    /** 다른 지니 앱(브라우저·장기·자막·포토)이 나눠 줄 모델이 있는지 찾습니다. */
+    fun refreshSharedModel() {
+        viewModelScope.launch {
+            val shared = withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
+            _state.update { it.copy(sharedModel = shared) }
+        }
+    }
+
+    /**
+     * 공유 Gemma 4 를 고른 직후: 폰에 모델이 있으면 그대로 쓰고,
+     * 없으면 다른 지니 앱이 받아 둔 모델을 다시 내려받지 않고 바로 가져옵니다.
+     */
+    private fun prepareOnDevice() {
+        viewModelScope.launch {
+            if (withContext(Dispatchers.IO) { modelStore.ready() }) {
+                _state.update { it.copy(modelStatus = modelStore.status()) }
+                return@launch
+            }
+            val shared = withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
+            _state.update { it.copy(sharedModel = shared) }
+            if (shared != null) importSharedModel(shared)
+        }
+    }
+
+    /** 다른 지니 앱의 모델을 이 앱으로 복사해 옵니다. */
+    fun importSharedModel(target: SharedModel? = null) {
+        if (_state.value.downloadingModel) return
+        viewModelScope.launch {
+            val shared = target
+                ?: _state.value.sharedModel
+                ?: withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
+            if (shared == null) {
+                _state.update {
+                    it.copy(sharedModel = null, message = "다른 지니 앱에 받아 둔 모델이 없습니다. 한 번만 내려받아 주세요.")
+                }
+                return@launch
+            }
+            _state.update {
+                it.copy(
+                    downloadingModel = true,
+                    modelProgress = "${shared.label}에서 모델 가져오는 중…",
+                    modelPercent = null,
+                    sharedModel = shared,
+                )
+            }
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    ModelShare.import(getApplication(), shared, modelStore) { done, total ->
+                        reportProgress("가져오는 중", done, total)
+                    }
+                }
+            }
+            finishGemmaWork(result, "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.")
+        }
+    }
+
+    /** 공유 Gemma 4 모델을 내려받습니다(약 555MB). 한 번 받으면 다른 지니 앱과 함께 씁니다. */
+    fun downloadGemmaModel(url: String = ModelStore.DEFAULT_URL) {
+        if (_state.value.downloadingModel) return
+        viewModelScope.launch {
+            _state.update { it.copy(downloadingModel = true, modelProgress = "준비 중…", modelPercent = null) }
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    modelStore.download(url.trim().ifEmpty { ModelStore.DEFAULT_URL }) { done, total ->
+                        reportProgress("내려받는 중", done, total)
+                    }
+                }
+            }
+            finishGemmaWork(result, "온디바이스 모델을 준비했습니다. 이제 폰 안에서 요약합니다.")
+        }
+    }
+
+    /** 폰에 있는 모델 파일을 골라 공유 모델로 씁니다. */
+    fun importGemmaModel(uri: Uri) {
+        if (_state.value.downloadingModel) return
+        viewModelScope.launch {
+            _state.update { it.copy(downloadingModel = true, modelProgress = "모델 파일을 복사하는 중…", modelPercent = null) }
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw java.io.IOException("고른 파일을 열 수 없습니다")
+                    modelStore.importFrom(input) { done, total ->
+                        reportProgress("복사", done, total)
+                    }
+                }
+            }
+            finishGemmaWork(result, "고른 모델 파일을 준비했습니다. 이제 폰 안에서 요약합니다.")
+        }
+    }
+
+    fun deleteGemmaModel() {
+        OnDeviceLlm.release()
+        modelStore.delete()
+        _state.update {
+            it.copy(
+                modelStatus = modelStore.status(),
+                sharedModel = null,
+                modelProgress = null,
+                modelPercent = null,
+                message = "온디바이스 모델을 지웠습니다.",
+            )
+        }
+        refreshSharedModel()
+    }
+
+    /** 진행 상황을 "내려받는 중 42% (240MB / 555MB)" 처럼 보여 줍니다. */
+    private fun reportProgress(verb: String, done: Long, total: Long) {
+        val label = if (total > 0) {
+            "$verb ${done * 100 / total}% (${ModelStatus.sizeText(done)} / ${ModelStatus.sizeText(total)})"
+        } else {
+            "$verb ${ModelStatus.sizeText(done)}"
+        }
+        val percent = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
+        _state.update { it.copy(modelProgress = label, modelPercent = percent) }
+    }
+
+    private fun finishGemmaWork(result: Result<java.io.File>, success: String) {
+        val status = modelStore.status()
+        _state.update {
+            it.copy(
+                downloadingModel = false,
+                modelProgress = null,
+                modelPercent = null,
+                modelStatus = status,
+                sharedModel = if (status.ready) null else it.sharedModel,
+                message = if (result.isSuccess) success else result.exceptionOrNull()?.message ?: "모델을 준비하지 못했습니다.",
+            )
+        }
+        if (!status.ready) refreshSharedModel()
+    }
+
+    /** 고른 모델로 요약을 맡길 엔진과, 쓸 수 없을 때의 안내. */
+    private suspend fun aiAnswer(plan: AiRouting.Plan, source: String): AiAnswer {
+        val problem = plan.problem
+        if (problem != null) return AiAnswer(null, problem)
+        return when (plan.engine) {
+            AiRouting.Engine.GEMINI -> {
+                val result = GeminiClient.summarize(settings.geminiKey, source)
+                AiAnswer(result.text, result.error)
+            }
+            AiRouting.Engine.GEMMA -> {
+                val result = OnDeviceLlm.summarize(
+                    getApplication(),
+                    modelStore.file.absolutePath,
+                    source,
+                    OnDeviceLlm.Template.GEMMA,
+                )
+                AiAnswer(result.text, result.error)
+            }
+            AiRouting.Engine.QWEN -> {
+                val result = OnDeviceLlm.summarize(
+                    getApplication(),
+                    settings.onDeviceModelPath,
+                    source,
+                    OnDeviceLlm.Template.QWEN,
+                )
+                AiAnswer(result.text, result.error)
+            }
+            AiRouting.Engine.BASIC -> AiAnswer(Summarizer.summarize(source), null)
         }
     }
 

@@ -1,13 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Google 로그인과 Firestore 동기화에 인터넷이 필요합니다. -->
+    <!-- Google 로그인과 Firestore 동기화에 인터넷이 필요합니다. 모델 내려받기에도 씁니다. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 안드로이드 9 이하에서 새 버전 APK 를 다운로드 폴더에 받을 때만 필요합니다. -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+
+    <!--
+      지니 앱끼리 온디바이스 Gemma 4 모델을 나눠 쓰기 위한 권한.
+      protectionLevel=signature 라서 같은 릴리스 서명 키(jini-apps-release.p12)로 서명된
+      지니 앱에만 주어집니다.
+    -->
+    <permission
+        android:name="com.ryujini.permission.JINI_MODEL_SHARE"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.ryujini.permission.JINI_MODEL_SHARE" />
+
+    <!-- Android 11+ 패키지 가시성: 다른 지니 앱의 modelshare provider 를 찾아볼 수 있게 합니다. -->
+    <queries>
+        <provider android:authorities="com.ryujini.cleanshieldbrowser.modelshare" />
+        <provider android:authorities="com.ryujini.jinijanggi.modelshare" />
+        <provider android:authorities="com.ryujini.jakolivesubtitle.modelshare" />
+        <provider android:authorities="com.ryujini.jiniphoto.modelshare" />
+        <provider android:authorities="com.jinisoft.jinimemo.modelshare" />
+        <provider android:authorities="com.ryujini.jinimemo.modelshare" />
+    </queries>
 
     <application
         android:allowBackup="true"
@@ -18,6 +38,17 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="false"
         android:theme="@style/Theme.JiniMemo">
+
+        <!--
+          이 앱이 받아 둔 온디바이스 Gemma 4 모델을 같은 서명 키의 다른 지니 앱에 나눠 줍니다.
+          두 주소를 함께 답니다: 규칙대로 만든 <applicationId>.modelshare 와,
+          다른 지니 앱이 com.ryujini.* 이름 규칙으로 찾아올 때 쓰는 주소.
+        -->
+        <provider
+            android:name=".model.JiniModelShareProvider"
+            android:authorities="com.jinisoft.jinimemo.modelshare;com.ryujini.jinimemo.modelshare"
+            android:exported="true"
+            android:permission="com.ryujini.permission.JINI_MODEL_SHARE" />
 
         <activity
             android:name=".MainActivity"
