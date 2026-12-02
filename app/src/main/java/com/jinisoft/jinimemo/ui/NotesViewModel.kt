@@ -1679,8 +1679,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             geminiKey = settings.activeGeminiKey,
             onDeviceReady = modelStore.ready(),
         )
+        val label = if (plan.engine == AiRouting.Engine.BASIC) "기본 정리 (규칙)" else plan.label
         _state.update {
-            it.copy(cleanup = CleanupDialog(noteId = noteId, loading = true, engine = plan.label))
+            it.copy(cleanup = CleanupDialog(noteId = noteId, loading = true, engine = label))
         }
         viewModelScope.launch {
             if (noteId == _state.value.selectedId) persistNow()
