@@ -50,8 +50,20 @@
     `temperature/top_p/repeat_penalty`는 엔진 API에 없어 넣지 못합니다. `maxTokens`는 '입력+출력 합계'
     상한이라 1024로 두고, 답 길이는 지시문(2~3문장·3줄)과 출력 정리로 지킵니다.
 
+
+## 4. 목록·편집 화면에서 `AI 본문 정리`
+- 목록 항목을 길게 누르면 나오는 메뉴와 편집 화면 더 보기(⋮)에 **`AI 본문 정리`** 가 생겼습니다.
+- 원문의 뜻을 지키며 맞춤법·띄어쓰기·어색한 문장·반복 표현·문단을 다듬습니다(요약하지 않음).
+- 결과는 팝업으로 먼저 보여 주고, **`본문에 적용`** 을 눌러야 본문이 바뀝니다(복사도 가능).
+- AI 모델별 동작
+  - **기본** — AI 없이 규칙으로 정리합니다(여러 칸 띄우기·문장부호 앞 공백·연속 중복 줄·빈 줄 정리, 날짜·숫자·이름은 그대로).
+  - **온디바이스(Qwen2.5-1.5B)** — 확정 지시문으로 정리합니다.
+  - **제미나이 API** — 같은 지시문을 `gemini-2.5-flash` 에 보냅니다.
+- 생성 설정: `temperature 0.3`, `top_p 0.8`, `top_k 20`, `repetition_penalty 1.1`, `max_new_tokens 1024`, `do_sample true`
+  (제미나이는 `maxOutputTokens 1024` 로 모두 반영, MediaPipe 엔진은 `maxTopK(20)`·`maxTokens` 만 지원해 그것을 적용).
+
 ## 검증
-- 단위 테스트 **218개** 통과 (`EventParserTest` 13, `EventJsonTest` 7, `TranscriptTest` 5, `SummaryPromptTest` 5 포함).
+- 단위 테스트 **227개** 통과 (`EventParserTest` 13, `EventJsonTest` 7, `TranscriptTest` 5, `SummaryPromptTest` 5, `CleanupPromptTest` 4, `BasicCleanupTest` 5 포함).
 - `lintDebug` 오류 0건.
 - 서명: 지니 앱 공통 키 — SHA-256 `4EF694473149B386435B47247AA2804CCDE50BCC74DABDAF4BC033CEBFF7AF2A`
   (v1.1.2~v1.1.6 릴리스와 같은 키, 덮어쓰기 업데이트 가능).

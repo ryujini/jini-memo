@@ -119,6 +119,7 @@ fun NotesScreen(
     onRequestUnlock: (String) -> Unit,
     onSummarize: (String) -> Unit,
     onSchedule: (String) -> Unit,
+    onCleanup: (String) -> Unit,
     onEditorMode: (EditorMode) -> Unit,
     onInkTool: (InkTool) -> Unit,
     onInkColor: (Int) -> Unit,
@@ -207,6 +208,13 @@ fun NotesScreen(
                             )
                             val current = state.notes.firstOrNull { it.id == state.selectedId }
                             if (current != null) {
+                                DropdownMenuItem(
+                                    text = { Text("AI 본문 정리") },
+                                    onClick = {
+                                        moreOpen = false
+                                        onCleanup(current.id)
+                                    },
+                                )
                                 val pinned = state.widgetNoteId == current.id
                                 DropdownMenuItem(
                                     text = { Text(if (pinned) "위젯 고정 해제" else "위젯에 이 메모 고정") },
@@ -282,6 +290,7 @@ fun NotesScreen(
                     onRequestUnlock = onRequestUnlock,
                     onSummarize = onSummarize,
                     onSchedule = onSchedule,
+                    onCleanup = onCleanup,
                 )
             }
 
@@ -699,6 +708,7 @@ private fun NoteListPanel(
     onRequestUnlock: (String) -> Unit,
     onSummarize: (String) -> Unit,
     onSchedule: (String) -> Unit,
+    onCleanup: (String) -> Unit,
 ) {
     val notes = state.visibleNotes
 
@@ -799,6 +809,7 @@ private fun NoteListPanel(
                                 onClick = { onSelectNote(note.id) },
                                 onSummarize = { onSummarize(note.id) },
                                 onSchedule = { onSchedule(note.id) },
+                                onCleanup = { onCleanup(note.id) },
                                 onLockToggle = {
                                     if (note.isLocked) onRequestUnlock(note.id) else onRequestLock(note.id)
                                 },
@@ -821,6 +832,7 @@ private fun NoteRow(
     onClick: () -> Unit,
     onSchedule: () -> Unit,
     onSummarize: () -> Unit,
+    onCleanup: () -> Unit,
     onLockToggle: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -887,6 +899,13 @@ private fun NoteRow(
                 onClick = {
                     menuOpen = false
                     onSchedule()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("🧹 AI 본문 정리") },
+                onClick = {
+                    menuOpen = false
+                    onCleanup()
                 },
             )
             DropdownMenuItem(

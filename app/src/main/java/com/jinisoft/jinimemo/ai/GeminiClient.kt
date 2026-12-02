@@ -40,12 +40,20 @@ object GeminiClient {
     /** 받아쓰기에 보낼 수 있는 녹음 크기 상한(약 5분). */
     const val MAX_AUDIO_BYTES = 12 * 1024 * 1024
 
-    /** 요약에 쓰는 생성 설정(사용자 지정: 0.15 / 0.85 / 30 / 300). */
+    /** 요약에 쓰는 생성 설정(사용자 지정: 0.3 / 0.8 / 20 / 1.1 / 1024, 샘플링). */
     val SUMMARY_CONFIG = GenerationConfig(
         temperature = SummaryPrompt.TEMPERATURE,
         topP = SummaryPrompt.TOP_P,
         topK = SummaryPrompt.TOP_K,
         maxOutputTokens = SummaryPrompt.MAX_TOKENS,
+    )
+
+    /** '본문 내용 정리'에 쓰는 생성 설정(사용자 지정: 0.3 / 0.8 / 20 / 1.1 / 1024). */
+    val CLEANUP_CONFIG = GenerationConfig(
+        temperature = CleanupPrompt.TEMPERATURE,
+        topP = CleanupPrompt.TOP_P,
+        topK = CleanupPrompt.TOP_K,
+        maxOutputTokens = CleanupPrompt.MAX_TOKENS,
     )
 
     /** 손글씨·사진·일정 뽑기 등 나머지 호출의 기본 설정(예전과 같게 topP·topK 는 보내지 않음). */
@@ -81,6 +89,14 @@ object GeminiClient {
         prompt = "이미지는 손글씨 메모야. 손글씨를 최대한 그대로 한국어로 옮겨 적어 줘. " +
             "줄마다 줄바꿈을 넣고, 읽을 수 없는 부분은 생략해. 설명 없이 옮긴 글자만 보내 줘.",
         imagePng = png,
+    )
+
+    /** 메모 본문을 읽기 쉽게 정리합니다(요약과 별개, 0.3/0.8/20/1024). 지시문은 [CleanupPrompt] 로 만듭니다. */
+    suspend fun cleanup(apiKey: String, text: String): Answer = ask(
+        apiKey = apiKey,
+        prompt = CleanupPrompt.build(text),
+        imagePng = null,
+        config = CLEANUP_CONFIG,
     )
 
     /** 메모에서 일정(제목·시작·끝·설명)을 JSON 으로 뽑습니다. 지시문은 [EventJson.geminiPrompt] 로 만듭니다. */

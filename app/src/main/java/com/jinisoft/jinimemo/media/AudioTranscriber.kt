@@ -88,7 +88,7 @@ object AudioTranscriber {
             decoder.configure(format, null, null, 0)
             decoder.start()
 
-            val samples = ArrayList<Short>(sampleRate * 10)
+            val samples = ShortList(sampleRate * 10)
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -120,6 +120,8 @@ object AudioTranscriber {
                         val shorts = ShortArray(shortBuffer.remaining())
                         shortBuffer.get(shorts)
                         appendMono(samples, shorts, channels)
+                        // 아주 긴 녹음은 10분까지만 풀어 메모리를 지킵니다.
+                        if (samples.size > sampleRate * 600) outputDone = true
                     }
                     decoder.releaseOutputBuffer(outputIndex, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
@@ -135,7 +137,20 @@ object AudioTranscriber {
         }
     }
 
-    private fun appendMono(target: MutableList<Short>, interleaved: ShortArray, channels: Int) {
+    /** 박싱 없이 short 를 쌓는 배열(긴 녹음에서 메모리를 아끼려고 직접 만든 목록). */
+    private class ShortList(initial: Int) {
+        var data = ShortArray(initial.coerceAtLeast(16))
+            private set
+        var size = 0
+            private set
+
+        fun add(value: Short) {
+            if (size == data.size) data = data.copyOf(data.size * 2)
+            data[size++] = value
+        }
+    }
+
+    private fun appendMono(target: ShortList, interleaved: ShortArray, channels: Int) {
         if (channels <= 1) {
             for (sample in interleaved) target.add(sample)
             return
@@ -149,23 +164,24 @@ object AudioTranscriber {
         }
     }
 
-    /** 선형 보간으로 [targetRate] 로 줄입니다(음성 인식은 16k 모노를 가장 잘 받습니다). */
-    private fun resample(samples: List<Short>, sourceRate: Int, targetRate: Int): ByteArray {
-        val source = if (sourceRate == targetRate) samples else {
-            val ratio = sourceRate.toDouble() / targetRate
-            val length = (samples.size / ratio).toInt().coerceAtLeast(0)
-            (0 until length).map { index ->
+    /** 선형 보간으로 [targetRate] 로 줄여 PCM16 바이트로 만듭니다(음성 인식은 16k 모노를 가장 잘 받습니다). */
+    private fun resample(samples: ShortList, sourceRate: Int, targetRate: Int): ByteArray {
+        val total = samples.size
+        if (total == 0) return ByteArray(0)
+        val ratio = sourceRate.toDouble() / targetRate
+        val length = if (sourceRate == targetRate) total else (total / ratio).toInt().coerceAtLeast(1)
+        val bytes = ByteArray(length * 2)
+        val data = samples.data
+        for (index in 0 until length) {
+            val value = if (sourceRate == targetRate) {
+                data[index].toInt()
+            } else {
                 val position = index * ratio
-                val low = position.toInt().coerceIn(0, (samples.size - 1).coerceAtLeast(0))
-                val high = (low + 1).coerceAtMost((samples.size - 1).coerceAtLeast(0))
+                val low = position.toInt().coerceIn(0, total - 1)
+                val high = (low + 1).coerceAtMost(total - 1)
                 val fraction = position - low
-                val value = samples[low] * (1 - fraction) + samples[high] * fraction
-                value.toInt().coerceIn(-32768, 32767).toShort()
-            }
-        }
-        val bytes = ByteArray(source.size * 2)
-        for (index in source.indices) {
-            val value = source[index].toInt()
+                (data[low] * (1 - fraction) + data[high] * fraction).toInt()
+            }.coerceIn(-32768, 32767)
             bytes[index * 2] = (value and 0xFF).toByte()
             bytes[index * 2 + 1] = ((value shr 8) and 0xFF).toByte()
         }

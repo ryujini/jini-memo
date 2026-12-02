@@ -37,6 +37,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jinisoft.jinimemo.data.Media
 import com.jinisoft.jinimemo.settings.ThemeMode
+import com.jinisoft.jinimemo.ui.CleanupDialogView
 import com.jinisoft.jinimemo.ui.NotesScreen
 import com.jinisoft.jinimemo.ui.NotesViewModel
 import com.jinisoft.jinimemo.ui.OcrDialogView
@@ -259,6 +260,7 @@ class MainActivity : ComponentActivity() {
                                 onRequestUnlock = viewModel::requestUnlock,
                                 onSummarize = viewModel::summarizeNote,
                                 onSchedule = viewModel::requestSchedule,
+                                onCleanup = viewModel::cleanupNote,
                                 onEditorMode = viewModel::setEditorMode,
                                 onInkTool = viewModel::setInkTool,
                                 onInkColor = viewModel::setInkColor,
@@ -288,6 +290,14 @@ class MainActivity : ComponentActivity() {
                                 dialog = dialog,
                                 onDismiss = viewModel::closeSummary,
                                 onApply = viewModel::applySummary,
+                            )
+                        }
+
+                        state.cleanup?.let { dialog ->
+                            CleanupDialogView(
+                                dialog = dialog,
+                                onDismiss = viewModel::closeCleanup,
+                                onApply = viewModel::applyCleanup,
                             )
                         }
 

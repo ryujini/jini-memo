@@ -11,7 +11,7 @@ package com.jinisoft.jinimemo.ai
  */
 object SummaryPrompt {
 
-    /** sampling 파라미터(제미나이 API 에 그대로 넣습니다). */
+    /** 요약 sampling 파라미터(2026-12-02 사용자 지정: 0.15 / 0.85 / 30 / 1.1 / 300). */
     const val TEMPERATURE = 0.15
     const val TOP_P = 0.85
     const val TOP_K = 30
@@ -19,6 +19,9 @@ object SummaryPrompt {
 
     /** 생성 길이 상한(토큰). */
     const val MAX_TOKENS = 300
+
+    /** 샘플링 사용 여부(do_sample). 끄면 늘 같은 답이 나오는 탐욕 생성이 됩니다. */
+    const val DO_SAMPLE = true
 
     /** 모델에 넣을 본문 길이 상한(글자 수). */
     const val MAX_INPUT_CHARS = 12_000

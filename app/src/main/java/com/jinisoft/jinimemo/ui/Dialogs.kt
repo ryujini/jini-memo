@@ -454,3 +454,61 @@ private fun TimePickerRow(
         }
     }
 }
+
+/** 'AI 본문 내용 정리' 결과 팝업. '본문에 적용'을 누르면 메모 본문이 정리한 글로 바뀝니다. */
+@Composable
+fun CleanupDialogView(
+    dialog: CleanupDialog,
+    onDismiss: () -> Unit,
+    onApply: () -> Unit,
+) {
+    val context = LocalContext.current
+    var copied by remember(dialog.text) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("AI 본문 내용 정리", fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    dialog.engine,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                when {
+                    dialog.loading -> Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            "  본문을 정리하는 중…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    dialog.error != null -> Text(
+                        dialog.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    else -> Text(
+                        dialog.text.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+                if (!dialog.loading && !dialog.text.isNullOrBlank()) {
+                    TextButton(onClick = {
+                        copied = copyToClipboard(context, "지니메모 본문 정리", dialog.text!!)
+                    }) { Text(if (copied) "복사했습니다" else "복사") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onApply, enabled = !dialog.loading && !dialog.text.isNullOrBlank()) {
+                Text("본문에 적용")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
+}

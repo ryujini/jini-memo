@@ -9,6 +9,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jinisoft.jinimemo.ai.AiRouting
+import com.jinisoft.jinimemo.ai.BasicCleanup
 import com.jinisoft.jinimemo.ai.EventDraft
 import com.jinisoft.jinimemo.ai.EventJson
 import com.jinisoft.jinimemo.ai.EventParser
@@ -133,6 +134,15 @@ data class ScheduleDialog(
 /** 본문 입력 커서를 어디로 옮길지 알려 주는 요청(토큰이 바뀔 때마다 한 번씩). */
 data class CursorFocus(val token: Long, val offset: Int)
 
+/** 'AI 본문 내용 정리' 결과 팝업(요약과 별개). */
+data class CleanupDialog(
+    val noteId: String,
+    val loading: Boolean = true,
+    val engine: String = "",
+    val text: String? = null,
+    val error: String? = null,
+)
+
 /** 손글씨에서 읽은 글자를 보여 주는 팝업. */
 data class OcrDialog(
     val noteId: String,
@@ -236,6 +246,7 @@ data class NotesUiState(
     /** 다른 지니 앱이 나눠 줄 모델(있으면). */
     val sharedModel: SharedModel? = null,
     val summary: SummaryDialog? = null,
+    val cleanup: CleanupDialog? = null,
     val ocrDialog: OcrDialog? = null,
     val update: UpdateUi = UpdateUi(),
 
@@ -1107,7 +1118,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             text = local.text
             error = local.error
 
-            if (text.isNullOrBlank() && settings.geminiReady) {
+            // 녹음 파일을 클라우드로 보내는 일이라, 사용자가 제미나이 API 모델을 골라 둔 경우에만 대신 받아씁니다.
+            if (text.isNullOrBlank() && _state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
                 val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
                 if (bytes != null) {
                     if (bytes.size > GeminiClient.MAX_AUDIO_BYTES) {
@@ -1646,6 +1658,100 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeSummary() = _state.update { it.copy(summary = null) }
+
+    // -- AI 본문 내용 정리 (요약과 별개) ---------------------------------------
+
+    /** 목록에서 꾹 눌러 'AI 본문 내용 정리'. 요약보다 긴 글로 본문을 다시 씁니다. */
+    fun cleanupNote(noteId: String) {
+        val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (_state.value.requiresPin(note)) {
+            _state.update {
+                it.copy(
+                    pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.OPEN, title = NoteText.displayTitle(note)),
+                    message = "잠긴 메모입니다. 암호를 풀면 정리할 수 있습니다.",
+                )
+            }
+            return
+        }
+        if (noteId == _state.value.selectedId) flush()
+        val plan = AiRouting.plan(
+            model = _state.value.aiModel,
+            geminiKey = settings.activeGeminiKey,
+            onDeviceReady = modelStore.ready(),
+        )
+        _state.update {
+            it.copy(cleanup = CleanupDialog(noteId = noteId, loading = true, engine = plan.label))
+        }
+        viewModelScope.launch {
+            if (noteId == _state.value.selectedId) persistNow()
+            val fresh = withContext(Dispatchers.IO) { store.find(noteId) }
+            val source = listOfNotNull(fresh?.content, fresh?.ocrText, fresh?.imageText)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .trim()
+            if (source.isBlank()) {
+                _state.update {
+                    it.copy(cleanup = null, message = "정리할 글이 없습니다. 본문을 먼저 써 주세요.")
+                }
+                return@launch
+            }
+            val answer = aiCleanup(plan, source)
+            _state.update { current ->
+                current.copy(
+                    cleanup = current.cleanup?.copy(
+                        loading = false,
+                        text = answer.text,
+                        error = answer.error,
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun aiCleanup(plan: AiRouting.Plan, text: String): AiAnswer = when {
+        !plan.ready -> AiAnswer(null, plan.problem)
+        plan.engine == AiRouting.Engine.GEMINI -> {
+            val result = GeminiClient.cleanup(settings.activeGeminiKey, text)
+            AiAnswer(result.text, result.error)
+        }
+        plan.engine == AiRouting.Engine.ON_DEVICE -> {
+            val path = modelStore.currentFile()?.absolutePath.orEmpty()
+            val result = OnDeviceLlm.cleanup(getApplication(), path, text)
+            AiAnswer(result.text, result.error)
+        }
+        // 기본 모드: AI 없이 맞춤법·띄어쓰기·중복 줄·빈 줄만 규칙으로 정리합니다.
+        else -> AiAnswer(BasicCleanup.clean(text), null)
+    }
+
+    fun closeCleanup() = _state.update { it.copy(cleanup = null) }
+
+    /** 정리한 본문을 메모에 적용합니다. */
+    fun applyCleanup() {
+        val dialog = _state.value.cleanup ?: return
+        val text = dialog.text ?: return
+        viewModelScope.launch {
+            var shifted = false
+            if (dialog.noteId == _state.value.selectedId) {
+                shifted = _state.value.blocks.isNotEmpty()
+                _state.update { it.copy(content = text) }
+                persist()
+            } else {
+                val existing = withContext(Dispatchers.IO) { store.find(dialog.noteId) }
+                shifted = existing?.blocks?.isNotBlank() == true
+                updateNote(dialog.noteId) { it.copy(content = text) }
+            }
+            _state.update {
+                it.copy(
+                    cleanup = null,
+                    message = if (shifted) {
+                        "본문을 AI 로 정리했습니다. 첨부는 글자 위치를 따라 옮겨졌어요."
+                    } else {
+                        "본문을 AI 로 정리했습니다."
+                    },
+                )
+            }
+        }
+    }
 
     /** 요약 결과를 본문으로 바꿔 저장합니다. */
     fun applySummary() {

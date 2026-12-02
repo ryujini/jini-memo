@@ -80,7 +80,12 @@
 - 안드로이드 13 이상: 녹음 파일(m4a)을 `MediaCodec`으로 PCM 16kHz 모노로 풀어 `SpeechRecognizer`(`EXTRA_AUDIO_SOURCE` 파이프)에 넣습니다(마이크를 다시 열지 않음). 안드로이드 12 이하이거나 실패했고 제미나이 키가 있으면 녹음 파일을 제미나이로 받아씁니다.
 - 받아쓰는 동안 `음성 메모를 받아쓰는 중…` 표시가 뜨고, 실패하면 녹음만 남기고 이유를 알려 줍니다.
 
-### 12. AI 본문 요약 지시문·파라미터 (v1.1.7)
+### 12. 목록·편집 화면에서 `AI 본문 정리` (v1.1.7)
+- 목록 길게 누르기 메뉴와 편집 화면 더 보기(⋮)에 **`AI 본문 정리`** 가 있습니다. 원문의 뜻을 지키며 맞춤법·띄어쓰기·어색한 문장·반복 표현·문단을 다듬고(요약하지 않음), 결과 팝업에서 **본문에 적용**을 눌러야 반영됩니다.
+- **기본** 모드는 AI 없이 규칙으로 정리하고(띄어쓰기·문장부호 공백·연속 중복 줄·빈 줄), **온디바이스·제미나이**는 확정 지시문으로 정리합니다.
+- 생성 설정: `temperature 0.3`, `top_p 0.8`, `top_k 20`, `repetition_penalty 1.1`, `max_new_tokens 1024`, `do_sample true`.
+
+### 13. AI 본문 요약 지시문·파라미터 (v1.1.7)
 - 지시문(온디바이스·제미나이 공통): "다음 글의 핵심 사실만 한국어로 요약해. / 원문에 없는 내용은 추측하거나 추가하지 마. / 한자, 외국어, 불필요한 특수기호는 쓰지 말고 자연스러운 한국어로만 써." + 형식 `- 요약: 2~3문장 이내`, `- 핵심 내용: 주요 사실 3줄 이내`.
 - 파라미터: `temperature 0.15`, `top_p 0.85`, `top_k 30`, `repeat_penalty 1.1`, `max_tokens 300`. 제미나이는 네 값을 모두 보내고(`maxOutputTokens 300`), MediaPipe 엔진은 `maxTopK(30)` 만 지원해 그것을 적용합니다.
 
@@ -112,7 +117,7 @@
 ```sh
 export ANDROID_HOME=/path/to/android-sdk
 gradle assembleRelease      # 또는 ./gradlew assembleRelease
-gradle testDebugUnitTest    # 단위·Robolectric 테스트 218개
+gradle testDebugUnitTest    # 단위·Robolectric 테스트 227개
 ```
 
 릴리스 서명은 환경변수로 키스토어를 넘깁니다.

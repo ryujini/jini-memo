@@ -24,6 +24,7 @@ class SummaryPromptTest {
         assertEquals(30, SummaryPrompt.TOP_K)
         assertEquals(1.1, SummaryPrompt.REPEAT_PENALTY, 0.0001)
         assertEquals(300, SummaryPrompt.MAX_TOKENS)
+        assertTrue(SummaryPrompt.DO_SAMPLE)
     }
 
     @Test
