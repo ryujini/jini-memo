@@ -118,6 +118,7 @@ fun NotesScreen(
     onRequestLock: (String) -> Unit,
     onRequestUnlock: (String) -> Unit,
     onSummarize: (String) -> Unit,
+    onSchedule: (String) -> Unit,
     onEditorMode: (EditorMode) -> Unit,
     onInkTool: (InkTool) -> Unit,
     onInkColor: (Int) -> Unit,
@@ -280,6 +281,7 @@ fun NotesScreen(
                     onRequestLock = onRequestLock,
                     onRequestUnlock = onRequestUnlock,
                     onSummarize = onSummarize,
+                    onSchedule = onSchedule,
                 )
             }
 
@@ -489,11 +491,36 @@ private fun NoteEditor(
 
         if (state.editorMode == EditorMode.TEXT) {
             // 본문: 글자 칸과 음성·사진·동영상·첨부 카드를 넣은 자리에 그립니다.
+            if (state.transcribingId != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            "음성 메모를 받아쓰는 중…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
             InlineBodyEditor(
                 content = state.content,
                 blocks = state.blocks,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 audio = audio,
+                focus = state.cursorFocus,
                 onBodyChange = onBodyChange,
                 onCursorChange = onBodyCursor,
                 onLongPress = onOpenInsert,
@@ -671,6 +698,7 @@ private fun NoteListPanel(
     onRequestLock: (String) -> Unit,
     onRequestUnlock: (String) -> Unit,
     onSummarize: (String) -> Unit,
+    onSchedule: (String) -> Unit,
 ) {
     val notes = state.visibleNotes
 
@@ -770,6 +798,7 @@ private fun NoteListPanel(
                                 selected = note.id == state.selectedId,
                                 onClick = { onSelectNote(note.id) },
                                 onSummarize = { onSummarize(note.id) },
+                                onSchedule = { onSchedule(note.id) },
                                 onLockToggle = {
                                     if (note.isLocked) onRequestUnlock(note.id) else onRequestLock(note.id)
                                 },
@@ -790,6 +819,7 @@ private fun NoteRow(
     note: Note,
     selected: Boolean,
     onClick: () -> Unit,
+    onSchedule: () -> Unit,
     onSummarize: () -> Unit,
     onLockToggle: () -> Unit,
     onDelete: () -> Unit,
@@ -852,6 +882,13 @@ private fun NoteRow(
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text("📅 일정 등록") },
+                onClick = {
+                    menuOpen = false
+                    onSchedule()
+                },
+            )
             DropdownMenuItem(
                 text = { Text("AI 본문 요약") },
                 onClick = {

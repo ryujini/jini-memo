@@ -9,14 +9,21 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jinisoft.jinimemo.ai.AiRouting
+import com.jinisoft.jinimemo.ai.EventDraft
+import com.jinisoft.jinimemo.ai.EventJson
+import com.jinisoft.jinimemo.ai.EventParser
 import com.jinisoft.jinimemo.ai.GeminiClient
 import com.jinisoft.jinimemo.ai.ImageStore
 import com.jinisoft.jinimemo.ai.InkImage
 import com.jinisoft.jinimemo.ai.OfflineText
 import com.jinisoft.jinimemo.ai.OnDeviceLlm
 import com.jinisoft.jinimemo.ai.Summarizer
+import com.jinisoft.jinimemo.auth.CalendarConsentRequired
 import com.jinisoft.jinimemo.auth.DriveConsentRequired
 import com.jinisoft.jinimemo.auth.GoogleAuth
+import com.jinisoft.jinimemo.calendar.CalendarApiException
+import com.jinisoft.jinimemo.calendar.GoogleCalendarClient
+import com.jinisoft.jinimemo.calendar.PhoneCalendar
 import com.jinisoft.jinimemo.data.Ink
 import com.jinisoft.jinimemo.data.InkStroke
 import com.jinisoft.jinimemo.data.BlockItem
@@ -27,10 +34,12 @@ import com.jinisoft.jinimemo.data.Note
 import com.jinisoft.jinimemo.data.NoteText
 import com.jinisoft.jinimemo.data.NotesLocalStore
 import com.jinisoft.jinimemo.data.Pin
+import com.jinisoft.jinimemo.data.Transcript
 import com.jinisoft.jinimemo.data.Version
 import com.jinisoft.jinimemo.drive.DriveClient
 import com.jinisoft.jinimemo.media.AttachmentStore
 import com.jinisoft.jinimemo.media.AudioPlayer
+import com.jinisoft.jinimemo.media.AudioTranscriber
 import com.jinisoft.jinimemo.media.BlockStore
 import com.jinisoft.jinimemo.media.VoiceRecorder
 import com.jinisoft.jinimemo.model.ModelShare
@@ -60,6 +69,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.Locale
 import java.util.UUID
 
 /** 편집 화면에서 글을 쓰는지, 손으로 쓰는지. */
@@ -86,6 +100,38 @@ data class SummaryDialog(
     val text: String? = null,
     val error: String? = null,
 )
+
+/** 동의 화면이 어느 권한을 위한 것인지. */
+enum class ConsentPurpose { DRIVE, CALENDAR }
+
+/** 일정을 어디에 등록할지. */
+enum class ScheduleTarget(val label: String) {
+    GOOGLE("구글 캘린더"),
+    PHONE("폰 캘린더"),
+}
+
+/** 목록에서 '일정 등록'을 눌렀을 때 띄우는 확인 팝업. */
+data class ScheduleDialog(
+    val noteId: String,
+    val loading: Boolean = true,
+    val engine: String = "",
+    val title: String = "",
+    /** 시작·끝 시각(밀리초). */
+    val start: Long = 0L,
+    val end: Long = 0L,
+    val description: String = "",
+    val target: ScheduleTarget = ScheduleTarget.PHONE,
+    val targetName: String = "",
+    val hint: String? = null,
+    val error: String? = null,
+    val saving: Boolean = false,
+    val done: Boolean = false,
+    /** 구글 캘린더가 실패했을 때 폰 캘린더로 대신 등록할 수 있는지. */
+    val canFallback: Boolean = false,
+)
+
+/** 본문 입력 커서를 어디로 옮길지 알려 주는 요청(토큰이 바뀔 때마다 한 번씩). */
+data class CursorFocus(val token: Long, val offset: Int)
 
 /** 손글씨에서 읽은 글자를 보여 주는 팝업. */
 data class OcrDialog(
@@ -131,6 +177,19 @@ data class NotesUiState(
     val message: String? = null,
     /** 드라이브 동의 화면을 띄워야 할 때 채워집니다. */
     val pendingConsent: IntentSender? = null,
+    /** 그 동의가 드라이브 접근인지, 구글 캘린더 접근인지. */
+    val consentPurpose: ConsentPurpose = ConsentPurpose.DRIVE,
+
+    // -- 일정 등록 --------------------------------------------------------
+    val schedule: ScheduleDialog? = null,
+    /** 캘린더 권한을 요청해야 할 때(화면이 권한 창을 띄웁니다). */
+    val calendarPermissionPending: Boolean = false,
+
+    // -- 받아쓰기 --------------------------------------------------------
+    /** 지금 글자로 바꾸는 중인 음성 메모 ID. */
+    val transcribingId: String? = null,
+    /** 본문 커서를 옮겨 달라는 요청(받아쓴 글자 뒤 새 칸으로). */
+    val cursorFocus: CursorFocus? = null,
 
     // -- 손글씨 ----------------------------------------------------------
     val editorMode: EditorMode = EditorMode.TEXT,
@@ -281,6 +340,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingInsertAt: Int? = null
     /** 본문 자리에서 녹음하는 음성 메모. */
     private var recorder: VoiceRecorder? = null
+    /** 받아쓴 글자 뒤로 커서를 옮길 때 쓰는 번호(바뀔 때마다 한 번씩). */
+    private var cursorToken = 0L
+    /** 폰 시간대. 구글·폰 캘린더에 일정을 넣을 때 같이 보냅니다. */
+    private val zone: ZoneId get() = ZoneId.systemDefault()
 
     private val tts = NoteTts(app) { speaking, voice, error ->
         _state.update { it.copy(ttsSpeaking = speaking, ttsVoice = voice) }
@@ -1022,6 +1085,79 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         insertBlocksAt(insertPoint(), listOf(item))
         pendingInsertAt = null
         _state.update { it.copy(message = "음성 메모를 본문에 넣었습니다.") }
+        // 음성 블록 **바로 다음 칸**에 받아쓴 글자를 채우고 커서를 그 아래로 옮깁니다.
+        transcribeVoiceBlock(itemId = item.id, file = file)
+    }
+
+    /**
+     * 음성 메모를 시스템 기본 언어로 받아씁니다.
+     *
+     * 1. 안드로이드 13 이상: 녹음 파일을 PCM 으로 풀어 `SpeechRecognizer` 에 넣습니다(마이크를 다시 열지 않음).
+     * 2. 안드로이드 12 이하이거나 1이 실패했고 제미나이 키가 있으면: 녹음 파일(m4a)을 제미나이로 보냅니다.
+     * 3. 둘 다 안 되면 녹음만 남기고 안내를 보여 줍니다.
+     */
+    private fun transcribeVoiceBlock(itemId: String, file: File) {
+        viewModelScope.launch {
+            _state.update { it.copy(transcribingId = itemId, busyLabel = "음성 메모를 받아쓰는 중…") }
+            val locale = Locale.getDefault()
+            var text: String? = null
+            var error: String? = null
+
+            val local = AudioTranscriber.transcribe(getApplication(), file, locale)
+            text = local.text
+            error = local.error
+
+            if (text.isNullOrBlank() && settings.geminiReady) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
+                if (bytes != null) {
+                    if (bytes.size > GeminiClient.MAX_AUDIO_BYTES) {
+                        error = error ?: "녹음이 너무 길어 글로 바꾸지 못했습니다."
+                    } else {
+                        val answer = GeminiClient.transcribeAudio(
+                            apiKey = settings.activeGeminiKey,
+                            audio = bytes,
+                            mime = "audio/mp4",
+                            languageTag = locale.toLanguageTag(),
+                        )
+                        if (!answer.text.isNullOrBlank()) {
+                            text = answer.text
+                            error = null
+                        } else if (error == null) {
+                            error = answer.error
+                        }
+                    }
+                }
+            }
+
+            _state.update { it.copy(transcribingId = null, busyLabel = null) }
+            val spoken = text
+            if (spoken.isNullOrBlank()) {
+                _state.update {
+                    it.copy(message = error ?: "음성 메모는 넣었지만 받아쓰지는 못했습니다.")
+                }
+                return@launch
+            }
+            insertTranscript(itemId, spoken)
+            _state.update {
+                it.copy(message = "음성 메모를 넣고 받아쓴 글자를 다음 칸에 채웠습니다.")
+            }
+        }
+    }
+
+    /** 받아쓴 글자를 음성 블록 바로 다음 칸에 넣고, 커서를 그 아래 새 칸으로 옮깁니다. */
+    private fun insertTranscript(itemId: String, text: String) {
+        val current = _state.value
+        val block = current.blocks.firstOrNull { it.id == itemId } ?: return
+        val result = Transcript.afterBlock(current.content, current.blocks, block, text)
+        _state.update {
+            it.copy(
+                content = result.content,
+                blocks = result.blocks,
+                cursorAt = result.cursor,
+                cursorFocus = CursorFocus(token = ++cursorToken, offset = result.cursor),
+            )
+        }
+        persist()
     }
 
     /** 녹음을 버립니다. */
@@ -1182,6 +1318,273 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         applyNote(note)
     }
+
+    // -- 일정 등록 ---------------------------------------------------------
+
+    private fun engineLabel(plan: AiRouting.Plan): String = when (plan.engine) {
+        AiRouting.Engine.GEMINI -> "제미나이 API (${GeminiClient.MODEL})"
+        AiRouting.Engine.ON_DEVICE -> "온디바이스 Qwen2.5-1.5B + 날짜 파서"
+        AiRouting.Engine.BASIC -> "기본 날짜·시간 파서"
+    }
+
+    private fun targetNameOf(target: ScheduleTarget): String = when (target) {
+        ScheduleTarget.GOOGLE -> "구글 캘린더(내 기본 캘린더)"
+        ScheduleTarget.PHONE -> "폰 기본 캘린더"
+    }
+
+    /**
+     * 목록에서 꾹 눌러 '일정 등록'.
+     * 설정의 AI 모델로 본문에서 제목·시작·끝·설명을 뽑아 확인 팝업을 띄웁니다. 넣는 것은 '등록'을 누른 뒤입니다.
+     */
+    fun requestSchedule(noteId: String) {
+        val note = _state.value.notes.firstOrNull { it.id == noteId } ?: return
+        if (_state.value.requiresPin(note)) {
+            _state.update {
+                it.copy(
+                    pinPrompt = PinPrompt(noteId = noteId, mode = PinMode.OPEN, title = NoteText.displayTitle(note)),
+                    message = "잠긴 메모입니다. 암호를 풀면 일정으로 만들 수 있습니다.",
+                )
+            }
+            return
+        }
+        if (noteId == _state.value.selectedId) flush()
+
+        val plan = AiRouting.plan(
+            model = _state.value.aiModel,
+            geminiKey = settings.activeGeminiKey,
+            onDeviceReady = modelStore.ready(),
+        )
+        val target = if (_state.value.accountEmail != null) ScheduleTarget.GOOGLE else ScheduleTarget.PHONE
+        _state.update {
+            it.copy(
+                schedule = ScheduleDialog(
+                    noteId = noteId,
+                    loading = true,
+                    engine = engineLabel(plan),
+                    target = target,
+                    targetName = targetNameOf(target),
+                )
+            )
+        }
+        viewModelScope.launch {
+            if (noteId == _state.value.selectedId) persistNow()
+            val fresh = withContext(Dispatchers.IO) { store.find(noteId) } ?: note
+            val source = listOf(fresh.content, fresh.ocrText, fresh.imageText)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .trim()
+            if (source.isBlank()) {
+                _state.update {
+                    it.copy(schedule = null, message = "일정으로 만들 글이 없습니다. 본문을 먼저 써 주세요.")
+                }
+                return@launch
+            }
+            val now = ZonedDateTime.now(zone)
+            var engineNote: String? = null
+            val fallback = plan.engine != AiRouting.Engine.BASIC
+            val draft: EventDraft = when {
+                !plan.ready -> {
+                    engineNote = plan.problem
+                    EventParser.parse(source, now)
+                }
+                plan.engine == AiRouting.Engine.GEMINI -> {
+                    val answer = GeminiClient.extractEvent(settings.activeGeminiKey, EventJson.geminiPrompt(source, now))
+                    val text = answer.text
+                    if (text.isNullOrBlank()) {
+                        engineNote = (answer.error ?: "제미나이 답이 비었습니다.") + " 기본 파서로 뽑았습니다."
+                        EventParser.parse(source, now)
+                    } else {
+                        val (parsed, used) = EventJson.toDraft(text, source, now)
+                        if (!used) engineNote = "제미나이 답을 읽지 못해 기본 파서로 뽑았습니다."
+                        parsed
+                    }
+                }
+                plan.engine == AiRouting.Engine.ON_DEVICE -> {
+                    val path = modelStore.currentFile()?.absolutePath.orEmpty()
+                    val answer = OnDeviceLlm.extractEvent(getApplication(), path, source, now)
+                    val raw = answer.text
+                    if (raw.isNullOrBlank()) {
+                        engineNote = (answer.error ?: "온디바이스 답이 비었습니다.") + " 기본 파서로 뽑았습니다."
+                        EventParser.parse(source, now)
+                    } else {
+                        val (parsed, used) = EventJson.toDraft(raw, source, now)
+                        if (!used) engineNote = "온디바이스 답을 읽지 못해 기본 파서로 뽑았습니다."
+                        parsed
+                    }
+                }
+                else -> EventParser.parse(source, now)
+            }
+            if (fallback && draft.title.isBlank()) {
+                engineNote = engineNote ?: "제목을 찾지 못했습니다. 직접 넣어 주세요."
+            }
+
+            val hint = buildList {
+                if (!draft.dateFound) add("본문에서 날짜를 찾지 못해 내일로 잡았습니다. 직접 골라 주세요.")
+                if (!draft.timeFound) add("본문에서 시간을 찾지 못해 오전 9시로 잡았습니다.")
+                engineNote?.let { add(it) }
+            }.joinToString(" ")
+
+            val title = draft.title.trim().ifBlank {
+                NoteText.displayTitle(fresh).takeUnless { it == NoteText.UNTITLED }.orEmpty()
+            }
+            _state.update { current ->
+                current.copy(
+                    schedule = current.schedule?.copy(
+                        loading = false,
+                        title = title,
+                        start = toMillis(draft.start),
+                        end = toMillis(draft.end),
+                        description = draft.description,
+                        target = if (current.accountEmail != null) ScheduleTarget.GOOGLE else ScheduleTarget.PHONE,
+                        targetName = targetNameOf(if (current.accountEmail != null) ScheduleTarget.GOOGLE else ScheduleTarget.PHONE),
+                        hint = hint.takeIf { it.isNotBlank() },
+                    )
+                )
+            }
+        }
+    }
+
+    fun updateScheduleTitle(value: String) = _state.update { current ->
+        current.copy(schedule = current.schedule?.copy(title = value, error = null))
+    }
+
+    fun updateScheduleStart(millis: Long) = _state.update { current ->
+        val dialog = current.schedule ?: return@update current
+        val duration = (dialog.end - dialog.start).coerceAtLeast(30 * 60 * 1000L)
+        current.copy(schedule = dialog.copy(start = millis, end = millis + duration, error = null))
+    }
+
+    fun updateScheduleEnd(millis: Long) = _state.update { current ->
+        current.copy(schedule = current.schedule?.copy(end = millis, error = null))
+    }
+
+    fun updateScheduleDescription(value: String) = _state.update { current ->
+        current.copy(schedule = current.schedule?.copy(description = value))
+    }
+
+    fun closeSchedule() = _state.update { it.copy(schedule = null) }
+
+    /** 확인 팝업의 '등록'. 구글이면 구글 캘린더 API, 아니면 폰 캘린더에 넣습니다. */
+    fun registerSchedule() {
+        val dialog = _state.value.schedule ?: return
+        if (dialog.loading || dialog.saving || dialog.done) return
+        if (dialog.title.isBlank()) {
+            _state.update { it.copy(schedule = dialog.copy(error = "일정 제목을 넣어 주세요.")) }
+            return
+        }
+        if (dialog.end <= dialog.start) {
+            _state.update { it.copy(schedule = dialog.copy(error = "끝 시간이 시작보다 빠릅니다. 시간을 다시 골라 주세요.")) }
+            return
+        }
+        if (dialog.target == ScheduleTarget.PHONE && !PhoneCalendar.hasPermission(getApplication())) {
+            _state.update { it.copy(schedule = dialog.copy(error = null), calendarPermissionPending = true) }
+            return
+        }
+        _state.update { it.copy(schedule = dialog.copy(saving = true, error = null, canFallback = false)) }
+        viewModelScope.launch {
+            val event = EventDraft(
+                title = dialog.title.trim(),
+                start = toLocal(dialog.start),
+                end = toLocal(dialog.end),
+                description = dialog.description.trim(),
+            )
+            if (dialog.target == ScheduleTarget.GOOGLE) {
+                try {
+                    val client = GoogleCalendarClient { force -> googleAuth.calendarToken(force) }
+                    client.createEvent(event, zone)
+                    finishSchedule("구글 캘린더에 일정을 등록했습니다.")
+                } catch (consent: CalendarConsentRequired) {
+                    _state.update {
+                        it.copy(
+                            pendingConsent = consent.intentSender,
+                            consentPurpose = ConsentPurpose.CALENDAR,
+                            schedule = it.schedule?.copy(
+                                saving = false,
+                                error = "구글 캘린더 접근을 허용하면 이 일정을 등록합니다.",
+                            ),
+                        )
+                    }
+                } catch (e: CalendarApiException) {
+                    _state.update {
+                        it.copy(
+                            schedule = it.schedule?.copy(
+                                saving = false,
+                                error = e.message,
+                                canFallback = e.code == 403 || e.code == 404,
+                            )
+                        )
+                    }
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(
+                            schedule = it.schedule?.copy(
+                                saving = false,
+                                error = "구글 캘린더에 등록하지 못했습니다: ${e.message ?: e.javaClass.simpleName}",
+                                canFallback = true,
+                            )
+                        )
+                    }
+                }
+            } else {
+                try {
+                    withContext(Dispatchers.IO) { PhoneCalendar.insert(getApplication(), event, zone) }
+                    finishSchedule("폰 캘린더에 일정을 등록했습니다.")
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(
+                            schedule = it.schedule?.copy(
+                                saving = false,
+                                error = "폰 캘린더에 등록하지 못했습니다: ${e.message ?: e.javaClass.simpleName}",
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 구글 캘린더가 막혔을 때 폰 캘린더로 대신 등록합니다. */
+    fun usePhoneCalendarFallback() {
+        _state.update { current ->
+            current.copy(
+                schedule = current.schedule?.copy(
+                    target = ScheduleTarget.PHONE,
+                    targetName = targetNameOf(ScheduleTarget.PHONE),
+                    canFallback = false,
+                    error = null,
+                )
+            )
+        }
+        registerSchedule()
+    }
+
+    /** 캘린더 권한 창을 띄우라는 요청을 화면이 가져갔을 때. */
+    fun calendarPermissionShown() = _state.update { it.copy(calendarPermissionPending = false) }
+
+    fun onCalendarPermissionResult(granted: Boolean) {
+        _state.update { it.copy(calendarPermissionPending = false) }
+        if (granted) {
+            registerSchedule()
+        } else {
+            _state.update {
+                it.copy(schedule = it.schedule?.copy(error = "캘린더 권한을 허용하지 않아 등록하지 못했습니다."))
+            }
+        }
+    }
+
+    private fun finishSchedule(message: String) {
+        _state.update {
+            it.copy(
+                schedule = it.schedule?.copy(saving = false, done = true, error = null),
+                message = message,
+            )
+        }
+    }
+
+    private fun toMillis(time: LocalDateTime): Long = time.atZone(zone).toInstant().toEpochMilli()
+
+    private fun toLocal(millis: Long): LocalDateTime =
+        java.time.Instant.ofEpochMilli(millis).atZone(zone).toLocalDateTime()
 
     // -- AI 요약 -----------------------------------------------------------
 
@@ -1653,7 +2056,37 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 동의 화면에서 돌아왔을 때. */
     fun onConsentResult(granted: Boolean) {
-        _state.update { it.copy(pendingConsent = null) }
+        val purpose = _state.value.consentPurpose
+        _state.update { it.copy(pendingConsent = null, consentPurpose = ConsentPurpose.DRIVE) }
+        if (purpose == ConsentPurpose.CALENDAR) {
+            if (!granted) {
+                _state.update {
+                    it.copy(
+                        schedule = it.schedule?.copy(
+                            error = "구글 캘린더 접근을 허용하지 않아 등록하지 못했습니다.",
+                            canFallback = true,
+                        )
+                    )
+                }
+                return
+            }
+            viewModelScope.launch {
+                try {
+                    googleAuth.calendarToken(forceRefresh = true)
+                    registerSchedule()
+                } catch (e: Exception) {
+                    _state.update {
+                        it.copy(
+                            schedule = it.schedule?.copy(
+                                error = "구글 캘린더 접근을 확인하지 못했습니다: ${e.message}",
+                                canFallback = true,
+                            )
+                        )
+                    }
+                }
+            }
+            return
+        }
         if (!granted) {
             _state.update { it.copy(message = "드라이브 접근을 허용하지 않아 동기화를 시작할 수 없습니다.") }
             return

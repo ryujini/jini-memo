@@ -39,12 +39,39 @@ object OnDeviceLlm {
             mutex.withLock {
                 try {
                     val model = engineFor(context.applicationContext, modelPath)
-                    val result = model.generateResponse(QwenPrompt.build(text)).trim()
-                    val answer = QwenPrompt.clean(result)
+                    // 사용자가 정한 지시문(요약 2~3문장 + 핵심 내용 3줄)으로 요청합니다.
+                    val result = model.generateResponse(SummaryPrompt.qwen(text)).trim()
+                    val answer = SummaryPrompt.clean(result)
                     if (answer.isEmpty()) Answer(null, "온디바이스 모델이 빈 답을 보냈습니다.")
                     else Answer(answer, null)
                 } catch (e: Throwable) {
                     Answer(null, "온디바이스 모델로 요약하지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+
+    /**
+     * 메모에서 일정(제목·시작·끝·설명)을 JSON 으로 뽑습니다.
+     * 모델이 돌려준 글자를 그대로 넘겨 [EventJson] 이 읽습니다.
+     */
+    suspend fun extractEvent(
+        context: Context,
+        modelPath: String,
+        text: String,
+        now: java.time.ZonedDateTime,
+    ): Answer =
+        withContext(Dispatchers.IO) {
+            if (modelPath.isBlank() || !File(modelPath).isFile) {
+                return@withContext Answer(null, "온디바이스 모델 파일이 없습니다. 설정에서 모델을 먼저 내려받아 주세요.")
+            }
+            mutex.withLock {
+                try {
+                    val model = engineFor(context.applicationContext, modelPath)
+                    val raw = model.generateResponse(EventJson.qwenPrompt(text, now)).trim()
+                    if (raw.isEmpty()) Answer(null, "온디바이스 모델이 빈 답을 보냈습니다.")
+                    else Answer(raw, null)
+                } catch (e: Throwable) {
+                    Answer(null, "온디바이스 모델로 일정을 뽑지 못했습니다: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
         }
@@ -67,7 +94,10 @@ object OnDeviceLlm {
         release()
         val options = LlmInference.LlmInferenceOptions.builder()
             .setModelPath(modelPath)
+            // MediaPipe 의 maxTokens 는 '입력+출력' 합계 상한이라 넉넉히 둡니다(짧은 답은 지시문이 만듭니다).
+            // 요약에 쓰는 topK(30)는 엔진이 지원하는 옵션 그대로 넣습니다.
             .setMaxTokens(QwenPrompt.MAX_TOKENS)
+            .setMaxTopK(SummaryPrompt.TOP_K)
             .build()
         val created = LlmInference.createFromOptions(context, options)
         engine = created

@@ -41,6 +41,7 @@ import com.jinisoft.jinimemo.ui.NotesScreen
 import com.jinisoft.jinimemo.ui.NotesViewModel
 import com.jinisoft.jinimemo.ui.OcrDialogView
 import com.jinisoft.jinimemo.ui.PinPromptDialog
+import com.jinisoft.jinimemo.ui.ScheduleDialogView
 import com.jinisoft.jinimemo.ui.SettingsScreen
 import com.jinisoft.jinimemo.ui.SummaryDialogView
 import com.jinisoft.jinimemo.ui.UpdateReadyDialog
@@ -75,6 +76,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) viewModel.cancelInlineInsert() else viewModel.attachDocuments(uris)
+    }
+
+    /** 폰 캘린더에 일정을 넣기 위한 권한(읽기·쓰기). */
+    private val calendarPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = result[Manifest.permission.READ_CALENDAR] == true &&
+            result[Manifest.permission.WRITE_CALENDAR] == true
+        viewModel.onCalendarPermissionResult(granted)
     }
 
     /** 음성 메모 녹음 권한. 허용하면 바로 녹음을 시작합니다. */
@@ -148,6 +158,16 @@ class MainActivity : ComponentActivity() {
                     val consent = state.pendingConsent
                     if (consent != null) {
                         driveConsentLauncher.launch(IntentSenderRequest.Builder(consent).build())
+                    }
+                }
+
+                // 폰 캘린더 권한이 필요하면 권한 창을 띄웁니다(일정 등록).
+                LaunchedEffect(state.calendarPermissionPending) {
+                    if (state.calendarPermissionPending) {
+                        viewModel.calendarPermissionShown()
+                        calendarPermission.launch(
+                            arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                        )
                     }
                 }
 
@@ -238,6 +258,7 @@ class MainActivity : ComponentActivity() {
                                 onRequestLock = viewModel::requestLock,
                                 onRequestUnlock = viewModel::requestUnlock,
                                 onSummarize = viewModel::summarizeNote,
+                                onSchedule = viewModel::requestSchedule,
                                 onEditorMode = viewModel::setEditorMode,
                                 onInkTool = viewModel::setInkTool,
                                 onInkColor = viewModel::setInkColor,
@@ -267,6 +288,19 @@ class MainActivity : ComponentActivity() {
                                 dialog = dialog,
                                 onDismiss = viewModel::closeSummary,
                                 onApply = viewModel::applySummary,
+                            )
+                        }
+
+                        state.schedule?.let { dialog ->
+                            ScheduleDialogView(
+                                dialog = dialog,
+                                onDismiss = viewModel::closeSchedule,
+                                onTitleChange = viewModel::updateScheduleTitle,
+                                onStartChange = viewModel::updateScheduleStart,
+                                onEndChange = viewModel::updateScheduleEnd,
+                                onDescriptionChange = viewModel::updateScheduleDescription,
+                                onRegister = viewModel::registerSchedule,
+                                onFallback = viewModel::usePhoneCalendarFallback,
                             )
                         }
 

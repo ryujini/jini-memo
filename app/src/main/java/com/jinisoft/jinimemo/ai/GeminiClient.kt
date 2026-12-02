@@ -37,6 +37,23 @@ object GeminiClient {
 
     private const val ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models"
 
+    /** 받아쓰기에 보낼 수 있는 녹음 크기 상한(약 5분). */
+    const val MAX_AUDIO_BYTES = 12 * 1024 * 1024
+
+    /** 요약에 쓰는 생성 설정(사용자 지정: 0.15 / 0.85 / 30 / 300). */
+    val SUMMARY_CONFIG = GenerationConfig(
+        temperature = SummaryPrompt.TEMPERATURE,
+        topP = SummaryPrompt.TOP_P,
+        topK = SummaryPrompt.TOP_K,
+        maxOutputTokens = SummaryPrompt.MAX_TOKENS,
+    )
+
+    /** 손글씨·사진·일정 뽑기 등 나머지 호출의 기본 설정(예전과 같게 topP·topK 는 보내지 않음). */
+    val DEFAULT_CONFIG = GenerationConfig(
+        temperature = 0.2,
+        maxOutputTokens = 2048,
+    )
+
     data class Answer(val text: String?, val error: String?) {
         val ok: Boolean get() = !text.isNullOrBlank()
     }
@@ -50,12 +67,12 @@ object GeminiClient {
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    /** 메모를 3문장 안으로 요약합니다. */
+    /** 메모를 사용자가 정한 지시문·파라미터(0.15/0.85/30, 300토큰)로 요약합니다. */
     suspend fun summarize(apiKey: String, text: String): Answer = ask(
         apiKey = apiKey,
-        prompt = "다음은 내 메모야. 핵심만 한국어로 3문장 안으로 요약해 줘. " +
-            "없는 내용을 만들지 말고, 인사말이나 설명 없이 요약한 문장만 보내 줘.\n\n" + text.take(12000),
+        prompt = SummaryPrompt.build(text),
         imagePng = null,
+        config = SUMMARY_CONFIG,
     )
 
     /** 손글씨 그림 속 글자를 그대로 옮겨 적습니다. */
@@ -66,6 +83,59 @@ object GeminiClient {
         imagePng = png,
     )
 
+    /** 메모에서 일정(제목·시작·끝·설명)을 JSON 으로 뽑습니다. 지시문은 [EventJson.geminiPrompt] 로 만듭니다. */
+    suspend fun extractEvent(apiKey: String, prompt: String): Answer = ask(
+        apiKey = apiKey,
+        prompt = prompt,
+        imagePng = null,
+    )
+
+    /**
+     * 녹음 파일을 시스템 기본 언어로 받아씁니다.
+     * 안드로이드 12 이하처럼 `SpeechRecognizer` 에 소리를 넣을 수 없는 폰에서 대신 씁니다.
+     */
+    suspend fun transcribeAudio(
+        apiKey: String,
+        audio: ByteArray,
+        mime: String,
+        languageTag: String,
+    ): Answer = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext Answer(null, "설정에서 제미나이 API 키를 먼저 넣어 주세요.")
+        if (audio.isEmpty()) return@withContext Answer(null, "녹음에 소리가 없습니다.")
+        if (audio.size > MAX_AUDIO_BYTES) {
+            return@withContext Answer(null, "녹음이 너무 깁니다. 5분 안으로 다시 녹음해 주세요.")
+        }
+        val parts = JSONArray()
+            .put(
+                JSONObject().put(
+                    "text",
+                    "이 녹음은 내가 메모에 넣으려고 한 말이야. 들리는 말을 $languageTag 언어로 그대로 받아써 줘. " +
+                        "설명이나 인사말 없이 받아쓴 글만 보내 줘.",
+                )
+            )
+            .put(
+                JSONObject().put(
+                    "inline_data",
+                    JSONObject()
+                        .put("mime_type", mime)
+                        .put("data", android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP)),
+                )
+            )
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            .put("generationConfig", JSONObject().put("temperature", 0.0).put("maxOutputTokens", 2048))
+            .toString()
+        var last = Attempt(null, "제미나이 API 를 부르지 못했습니다.", modelMissing = false)
+        for (model in models) {
+            val attempt = call(apiKey, model, body)
+            if (!attempt.modelMissing || attempt.text != null) {
+                return@withContext Answer(attempt.text, attempt.error)
+            }
+            last = attempt
+        }
+        Answer(last.text, last.error)
+    }
+
     /** 사진 속 글자를 그대로 옮겨 적습니다. */
     suspend fun readImage(apiKey: String, png: ByteArray): Answer = ask(
         apiKey = apiKey,
@@ -74,10 +144,15 @@ object GeminiClient {
         imagePng = png,
     )
 
-    private suspend fun ask(apiKey: String, prompt: String, imagePng: ByteArray?): Answer =
+    private suspend fun ask(
+        apiKey: String,
+        prompt: String,
+        imagePng: ByteArray?,
+        config: GenerationConfig = DEFAULT_CONFIG,
+    ): Answer =
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank()) return@withContext Answer(null, "설정에서 제미나이 API 키를 먼저 넣어 주세요.")
-            val body = requestBody(prompt, imagePng)
+            val body = requestBody(prompt, imagePng, config)
             var last = Attempt(null, "제미나이 API 를 부르지 못했습니다.", modelMissing = false)
             for (model in models) {
                 val attempt = call(apiKey, model, body)
@@ -90,7 +165,15 @@ object GeminiClient {
             Answer(last.text, last.error)
         }
 
-    private fun requestBody(prompt: String, imagePng: ByteArray?): String {
+    /** generationConfig 값. */
+    data class GenerationConfig(
+        val temperature: Double,
+        val topP: Double? = null,
+        val topK: Int? = null,
+        val maxOutputTokens: Int,
+    )
+
+    private fun requestBody(prompt: String, imagePng: ByteArray?, config: GenerationConfig): String {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (imagePng != null) {
             parts.put(
@@ -106,7 +189,12 @@ object GeminiClient {
             .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             .put(
                 "generationConfig",
-                JSONObject().put("temperature", 0.2).put("maxOutputTokens", 2048),
+                JSONObject().apply {
+                    put("temperature", config.temperature)
+                    config.topP?.let { put("topP", it) }
+                    config.topK?.let { put("topK", it) }
+                    put("maxOutputTokens", config.maxOutputTokens)
+                },
             )
             .toString()
     }

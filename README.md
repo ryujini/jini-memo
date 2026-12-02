@@ -1,9 +1,9 @@
-# 지니메모 (JiniMemo) v1.1.6
+# 지니메모 (JiniMemo) v1.1.7
 
 안드로이드 네이티브 메모 앱. 글도 손글씨도 사진도 한 메모에 담고, 폰에 먼저 저장한 뒤 Google 계정으로 로그인하면 **내 Google 드라이브의 앱 전용 폴더(`appDataFolder`)** 에 자동으로 동기화됩니다.
 
 - 패키지: `com.jinisoft.jinimemo`
-- 버전: **1.1.6** (`versionCode 8`)
+- 버전: **1.1.7** (`versionCode 9`)
 - 기술: Kotlin · Jetpack Compose · Material 3 · SQLite(로컬) · Google Drive REST v3 · Firebase Authentication(로그인 확인용)
 - 최소 지원: Android 8.0 (API 26)
 - APK: 약 50MB (arm64-v8a, armeabi-v7a). 온디바이스 AI 모델은 앱에 넣지 않고 필요할 때 따로 내려받습니다.
@@ -68,6 +68,22 @@
 - 첨부는 **본문 글자 위치(`position`)** 와 함께 `blocks` 칸에 저장됩니다. 본문을 고치면 위치가 함께 움직이고, 드라이브 JSON 에도 실려 다른 폰에서 같은 자리에 돌아옵니다. 예전(v1.1.5 이하) 메모는 그대로 열립니다.
 - 본문 위 사진 줄(예전 방식)도 그대로 남아 있습니다.
 
+### 10. 목록 꾹 눌러 일정 등록 (v1.1.7)
+- 목록 항목을 길게 누르면 나오는 메뉴 맨 위에 **`📅 일정 등록`** 이 있습니다.
+- 본문(+손글씨·사진에서 읽은 글자)에서 **제목·시작·끝·설명**을 뽑아 **확인 팝업**으로 보여 주고, 제목·설명을 고치거나 시작·끝의 날짜/시간을 다시 고른 뒤 `등록`을 눌러야 넣습니다.
+- 뽑는 방법은 설정의 AI 모델을 따릅니다: **기본**은 앱 안의 한국어 날짜·시간 파서(`내일 오후 3시`, `12월 5일 14:00~15:30`, `다음 주 월요일 저녁 7시 반`, `2시간 동안` 등), **온디바이스**는 Qwen2.5-1.5B가 JSON으로 뽑고 파서가 빈 칸을 채우며, **제미나이 API**는 `gemini-2.5-flash`가 JSON으로 뽑습니다.
+- **구글 로그인 상태**면 `calendar.events` 권한(처음 한 번 동의)으로 내 기본(`primary`) **구글 캘린더**에 넣습니다. Calendar API 가 꺼져 403이 나면 안내와 함께 **폰 캘린더로 등록** 대체 경로를 보여 줍니다.
+- **비로그인 상태**면 `READ_CALENDAR`/`WRITE_CALENDAR` 권한을 받아 **폰 기본 캘린더**(`CalendarContract`)에 넣고 10분 전 알림도 함께 넣습니다.
+
+### 11. 음성 메모 다음 칸에 자동 받아쓰기(STT) (v1.1.7)
+- 본문에 음성 메모를 넣으면 녹음이 끝난 뒤 자동으로 글자로 바꿔, **음성 블록 바로 다음 칸**에 **시스템 기본 언어(`Locale.getDefault()`)** 로 채웁니다. 커서는 **그 아래 새 칸**으로 옮겨 바로 이어 씁니다.
+- 안드로이드 13 이상: 녹음 파일(m4a)을 `MediaCodec`으로 PCM 16kHz 모노로 풀어 `SpeechRecognizer`(`EXTRA_AUDIO_SOURCE` 파이프)에 넣습니다(마이크를 다시 열지 않음). 안드로이드 12 이하이거나 실패했고 제미나이 키가 있으면 녹음 파일을 제미나이로 받아씁니다.
+- 받아쓰는 동안 `음성 메모를 받아쓰는 중…` 표시가 뜨고, 실패하면 녹음만 남기고 이유를 알려 줍니다.
+
+### 12. AI 본문 요약 지시문·파라미터 (v1.1.7)
+- 지시문(온디바이스·제미나이 공통): "다음 글의 핵심 사실만 한국어로 요약해. / 원문에 없는 내용은 추측하거나 추가하지 마. / 한자, 외국어, 불필요한 특수기호는 쓰지 말고 자연스러운 한국어로만 써." + 형식 `- 요약: 2~3문장 이내`, `- 핵심 내용: 주요 사실 3줄 이내`.
+- 파라미터: `temperature 0.15`, `top_p 0.85`, `top_k 30`, `repeat_penalty 1.1`, `max_tokens 300`. 제미나이는 네 값을 모두 보내고(`maxOutputTokens 300`), MediaPipe 엔진은 `maxTopK(30)` 만 지원해 그것을 적용합니다.
+
 ## 저장과 동기화 방식
 
 - 로그인하지 않으면 메모는 **폰 내부 SQLite(`jinimemo.db`)** 에만 저장됩니다. (v1.1.0에서 손글씨·사진·잠금 칸이 늘어 DB 버전 1 → 2, v1.1.3에서 사진 여러 장·동영상 2 → 3, v1.1.6에서 본문 안 첨부 3 → 4 — 기존 메모는 그대로 두고 칸만 추가)
@@ -84,9 +100,11 @@
 
 - `INTERNET`, `ACCESS_NETWORK_STATE`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`
 - `RECORD_AUDIO` (본문에 넣을 음성 메모를 녹음할 때, 누를 때 허용을 묻습니다)
+- `READ_CALENDAR`/`WRITE_CALENDAR` (폰 캘린더에 일정을 넣을 때, 그때 허용을 묻습니다)
 - `REQUEST_INSTALL_PACKAGES` (미리 받아 둔 새 버전의 설치 화면을 바로 열 때. 폰 설정에서 '알 수 없는 앱 설치' 허용 필요)
 - Google 로그인: `openid`, `email`
 - 드라이브: `https://www.googleapis.com/auth/drive.appdata` (앱이 만든 파일만 접근)
+- 구글 캘린더: `https://www.googleapis.com/auth/calendar.events` (일정을 등록할 때만 요청)
 - 사진은 안드로이드 기본 사진 선택기로 골라 저장소 전체 권한이 필요 없습니다.
 
 ## 빌드
@@ -94,7 +112,7 @@
 ```sh
 export ANDROID_HOME=/path/to/android-sdk
 gradle assembleRelease      # 또는 ./gradlew assembleRelease
-gradle testDebugUnitTest    # 단위·Robolectric 테스트
+gradle testDebugUnitTest    # 단위·Robolectric 테스트 218개
 ```
 
 릴리스 서명은 환경변수로 키스토어를 넘깁니다.

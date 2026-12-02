@@ -43,12 +43,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -79,6 +82,8 @@ fun InlineBodyEditor(
     blocks: List<BlockItem>,
     modifier: Modifier = Modifier,
     audio: AudioPlayback? = null,
+    /** 받아쓴 글자 뒤로 커서를 옮겨 달라는 요청(음성 블록을 넣은 직후). */
+    focus: CursorFocus? = null,
     placeholder: String = "내용을 입력하세요",
     onBodyChange: (String, List<BlockItem>) -> Unit,
     onCursorChange: (Int) -> Unit,
@@ -117,10 +122,14 @@ fun InlineBodyEditor(
                 // 앞 첨부로 키를 잡아 두면, 글자를 쳐도 입력 칸이 새로 만들어지지 않습니다.
                 val fieldKey = if (index == 0) "start" else "after-" + segments[index - 1].block?.id
                 key(fieldKey) {
+                    // 이 토막 안에 옮겨야 할 커서가 있으면 그 칸에 포커스를 줍니다.
+                    val caret = focus?.takeIf { it.offset in base..(base + segment.text.length) }
                     BodyTextField(
                         text = segment.text,
                         baseOffset = base,
                         placeholder = if (segments.size == 1) placeholder else null,
+                        focusToken = caret?.token,
+                        focusCaret = caret?.let { (it.offset - base).coerceIn(0, segment.text.length) },
                         onChange = { newText ->
                             val (newContent, newBlocks) = Blocks.replaceText(segments, index, newText)
                             onBodyChange(newContent, newBlocks)
@@ -142,17 +151,30 @@ private fun BodyTextField(
     text: String,
     baseOffset: Int,
     placeholder: String?,
+    focusToken: Long? = null,
+    focusCaret: Int? = null,
     onChange: (String) -> Unit,
     onCursor: (Int) -> Unit,
     onLongPress: () -> Unit,
 ) {
     var value by remember { mutableStateOf(TextFieldValue(text)) }
+    val requester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
 
     // 다른 폰에서 바뀌었거나 AI 요약으로 본문이 통째로 바뀌면 입력 칸도 따라갑니다.
     LaunchedEffect(text) {
         if (value.text != text) {
             value = TextFieldValue(text, TextRange(value.selection.end.coerceIn(0, text.length)))
         }
+    }
+
+    // 받아쓴 글자를 넣은 뒤: 커서를 그 아래 새 칸으로 옮기고 키보드를 올립니다.
+    LaunchedEffect(focusToken) {
+        val caret = focusCaret ?: return@LaunchedEffect
+        if (focusToken == null) return@LaunchedEffect
+        value = value.copy(selection = TextRange(caret.coerceIn(0, value.text.length)))
+        requester.requestFocus()
+        keyboard?.show()
     }
 
     BasicTextField(
@@ -165,6 +187,7 @@ private fun BodyTextField(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 30.dp)
+            .focusRequester(requester)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)

@@ -11,6 +11,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 본문에 넣을 음성 메모를 녹음합니다(누를 때 사용자에게 허용을 묻습니다). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 일정 등록: 폰 기본 캘린더에 읽고 쓰기. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+
+    <!-- 안드로이드 11 이상에서 음성 인식 서비스를 찾을 수 있게 합니다. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
     <!-- 앱이 미리 받아 둔 새 버전 APK 의 설치 화면을 바로 여는 데 필요합니다.
          (폰 설정에서 '이 출처의 앱 설치'를 한 번 허용해야 설치됩니다) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
