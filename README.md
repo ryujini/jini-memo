@@ -6,7 +6,7 @@
 - 버전: **1.1.8** (`versionCode 10`)
 - 기술: Kotlin · Jetpack Compose · Material 3 · SQLite(로컬) · Google Drive REST v3 · Firebase Authentication(로그인 확인용)
 - 최소 지원: Android 8.0 (API 26)
-- APK: 약 40MB (arm64-v8a, armeabi-v7a). 온디바이스 LLM(MediaPipe)을 뺀 만큼 더 가벼워졌습니다.
+- APK: 약 29MB (arm64-v8a, armeabi-v7a). 온디바이스 LLM(MediaPipe)을 뺀 만큼 더 가벼워졌습니다.
 
 ## 화면과 기능
 
