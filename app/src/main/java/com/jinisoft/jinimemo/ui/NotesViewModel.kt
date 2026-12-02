@@ -17,7 +17,6 @@ import com.jinisoft.jinimemo.ai.GeminiClient
 import com.jinisoft.jinimemo.ai.ImageStore
 import com.jinisoft.jinimemo.ai.InkImage
 import com.jinisoft.jinimemo.ai.OfflineText
-import com.jinisoft.jinimemo.ai.OnDeviceLlm
 import com.jinisoft.jinimemo.ai.Summarizer
 import com.jinisoft.jinimemo.auth.CalendarConsentRequired
 import com.jinisoft.jinimemo.auth.DriveConsentRequired
@@ -41,12 +40,9 @@ import com.jinisoft.jinimemo.drive.DriveClient
 import com.jinisoft.jinimemo.media.AttachmentStore
 import com.jinisoft.jinimemo.media.AudioPlayer
 import com.jinisoft.jinimemo.media.AudioTranscriber
+import com.jinisoft.jinimemo.net.NetworkGate
 import com.jinisoft.jinimemo.media.BlockStore
 import com.jinisoft.jinimemo.media.VoiceRecorder
-import com.jinisoft.jinimemo.model.ModelShare
-import com.jinisoft.jinimemo.model.ModelStatus
-import com.jinisoft.jinimemo.model.ModelStore
-import com.jinisoft.jinimemo.model.SharedModel
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.AppSettings
 import com.jinisoft.jinimemo.settings.SettingsStore
@@ -54,8 +50,6 @@ import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.DriveNotesSync
 import com.jinisoft.jinimemo.sync.SyncState
 import com.jinisoft.jinimemo.tts.NoteTts
-import com.jinisoft.jinimemo.update.ModelDownloadBus
-import com.jinisoft.jinimemo.update.ModelDownloadService
 import com.jinisoft.jinimemo.update.UpdateBus
 import com.jinisoft.jinimemo.update.UpdateChecker
 import com.jinisoft.jinimemo.update.UpdateManager
@@ -237,14 +231,8 @@ data class NotesUiState(
     val geminiKeySet: Boolean = false,
     /** 앱을 빌드할 때 넣어 둔 기본 제미나이 키가 있는지. */
     val geminiBuiltIn: Boolean = false,
-    val downloadingModel: Boolean = false,
-    val modelProgress: String? = null,
-    /** 진행률 막대에 쓸 값(0~1). 전체 크기를 모르면 null. */
-    val modelPercent: Float? = null,
-    /** 폰에 있는 온디바이스 모델(Qwen2.5-1.5B, 다른 지니 앱과 나눠 쓰는 모델) 상태. */
-    val modelStatus: ModelStatus = ModelStatus.NONE,
-    /** 다른 지니 앱이 나눠 줄 모델(있으면). */
-    val sharedModel: SharedModel? = null,
+    /** 설정 › 인터넷의 '외부 인터넷 연결 허용'(기본 켜짐). */
+    val internetAllowed: Boolean = true,
     val summary: SummaryDialog? = null,
     val cleanup: CleanupDialog? = null,
     val ocrDialog: OcrDialog? = null,
@@ -297,9 +285,6 @@ data class NotesUiState(
 
     val hasHandwriting: Boolean get() = strokes.isNotEmpty()
 
-    /** 온디바이스 모델(Qwen2.5-1.5B)을 지금 쓸 수 있는지. */
-    val onDeviceReady: Boolean get() = modelStatus.ready
-
     val syncLabel: String
         get() = when {
             accountEmail == null -> "이 폰에만 저장"
@@ -333,8 +318,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private val store = NotesLocalStore(app)
     private val settingsStore = SettingsStore(app)
-    /** 다른 지니 앱과 나눠 쓰는 온디바이스 모델(Qwen2.5-1.5B) 파일. */
-    private val modelStore = ModelStore(app)
     private val googleAuth = GoogleAuth(app)
     private val _state = MutableStateFlow(NotesUiState())
     val state: StateFlow<NotesUiState> = _state.asStateFlow()
@@ -344,6 +327,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private var widgetRefreshJob: Job? = null
     /** 위젯에서 눌러 열려고 기다리는 메모 ID(목록을 아직 못 읽었을 때). */
     private var pendingOpenId: String? = null
+    /** 앱을 열면서 '가장 최근 메모 열기'를 이미 해 봤는지(한 번만). */
+    private var startNotePicked = false
     private var settings: AppSettings = AppSettings()
     /** 드라이브에서 처음 불러오는 중인지. 다 불러오면 화면의 로딩 표시를 감춥니다. */
     private var initialSyncPending = false
@@ -379,30 +364,32 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         settings = settingsStore.load()
-        // v1.1.3 까지 고른 값(이 앱에만 받던 Qwen·Gemma 4)은 모두 온디바이스 Qwen 하나로 옮깁니다.
-        // 예전 폴더(ondevice/)에 모델이 남아 있으면 새 공유 자리로 옮겨 다시 1.6GB 를 받지 않게 합니다.
-        adoptLegacyModel()
         _state.update {
             it.copy(
                 theme = settings.theme,
                 aiModel = settings.aiModel,
                 geminiKeySet = settings.geminiKeySaved,
                 geminiBuiltIn = settings.geminiBuiltIn,
-                modelStatus = modelStore.status(),
+                internetAllowed = settings.internetAllowed,
                 widgetNoteId = settings.widgetNoteId,
             )
         }
-        when (settings.aiModel) {
-            // 온디바이스 Qwen 을 고른 채 앱을 다시 열었으면, 폰에 모델이 없을 때 다른 지니 앱에서 바로 가져옵니다.
-            AiModel.ON_DEVICE -> prepareOnDevice()
-            else -> refreshSharedModel()
-        }
-        watchModelDownloads()
         watchUpdates()
         autoCheckUpdate()
         reload()
         googleAuth.currentUser?.let { user ->
             _state.update { it.copy(accountEmail = user.email) }
+            if (!NetworkGate.isAllowed) {
+                // '외부 인터넷 연결 허용'이 꺼져 있으면 로그인만 기억하고 동기화는 멈춰 둡니다.
+                _state.update {
+                    it.copy(
+                        syncState = SyncState.IDLE,
+                        syncMessage = NetworkGate.blockedMessage("드라이브 동기화"),
+                        message = NetworkGate.blockedMessage("드라이브 동기화"),
+                    )
+                }
+                return@let
+            }
             viewModelScope.launch {
                 try {
                     // 앱을 다시 열었을 때: 이미 동의한 계정이면 조용히 토큰을 받아 동기화를 이어 갑니다.
@@ -418,62 +405,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     _state.update { it.copy(syncState = SyncState.ERROR, syncMessage = e.message) }
                 }
-            }
-        }
-    }
-
-    /** 포그라운드 다운로드 서비스가 알려 주는 진행률을 설정 화면 상태로 옮깁니다. */
-    private fun watchModelDownloads() {
-        viewModelScope.launch {
-            ModelDownloadBus.state.collect { download ->
-                _state.update {
-                    it.copy(
-                        downloadingModel = download.running,
-                        modelProgress = if (download.running) download.label else null,
-                        modelPercent = if (download.running) download.percent else null,
-                    )
-                }
-                if (!download.running) {
-                    val message = download.message ?: return@collect
-                    ModelDownloadBus.consumeMessage()
-                    refreshModelArtifacts(message)
-                }
-            }
-        }
-    }
-
-    /** 다운로드가 끝난 뒤 폰에 있는 모델 상태를 다시 읽어 설정 화면에 반영합니다. */
-    private suspend fun refreshModelArtifacts(message: String) {
-        settings = settingsStore.load()
-        val status = withContext(Dispatchers.IO) { modelStore.status() }
-        _state.update {
-            it.copy(
-                modelStatus = status,
-                aiModel = settings.aiModel,
-                message = message,
-            )
-        }
-        if (!status.ready) refreshSharedModel()
-    }
-
-    /**
-     * 예전 버전이 이 앱에만 받아 둔 모델(`ondevice/qwen…` 또는 설정에 적힌 경로)을
-     * 새 공유 자리(`filesDir/models/qwen2.5-1.5b-instruct-q8.task`)로 옮깁니다.
-     * 같은 폴더 안이라 이름만 바꾸면 되고, 옮기면 다른 지니 앱도 함께 씁니다.
-     */
-    private fun adoptLegacyModel() {
-        viewModelScope.launch {
-            val moved = withContext(Dispatchers.IO) {
-                val extra = settings.onDeviceModelPath
-                    .takeIf { it.isNotBlank() }
-                    ?.let { java.io.File(it) }
-                modelStore.adoptLegacy(extra)
-            }
-            if (moved) {
-                // 옮겼으면 예전 경로는 더 쓰지 않습니다.
-                settings = settings.copy(onDeviceModelPath = "")
-                settingsStore.save(settings)
-                _state.update { it.copy(modelStatus = modelStore.status()) }
             }
         }
     }
@@ -495,6 +426,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             _state.update { it.copy(pinPrompt = PinPrompt(noteId = id, mode = PinMode.OPEN, title = NoteText.displayTitle(note))) }
             return
         }
+        startNotePicked = true
         flush()
         _state.update { it.copy(panelOpen = false) }
         applyNote(note)
@@ -502,6 +434,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 새 메모. 첫 글자를 칠 때 목록에 나타납니다. */
     fun newNote() {
+        // 사용자가 스스로 새 메모를 골랐으니, '가장 최근 메모 열기'는 더 하지 않습니다.
+        startNotePicked = true
         flush()
         stopTts()
         _state.update {
@@ -769,7 +703,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             // 진행 표시는 무슨 일이 있어도(시간 초과·예외·취소) withBusy 의 finally 에서 지웁니다.
             val result = _state.withBusy(if (showDialog) null else "손글씨를 글자로 읽는 중…") {
                 try {
-                    val useGemini = current.aiModel == AiModel.GEMINI && settings.geminiReady
+                    // '외부 인터넷 연결 허용'이 꺼져 있으면 제미나이 대신 폰 안 ML Kit 으로 읽습니다.
+                    val useGemini = current.aiModel == AiModel.GEMINI && settings.geminiReady &&
+                        NetworkGate.isAllowed
                     if (useGemini) {
                         val bitmap = withContext(Dispatchers.Default) { InkImage.render(strokes) }
                         if (bitmap == null) {
@@ -892,7 +828,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     val bitmap = withContext(Dispatchers.Default) { AttachmentStore.bitmapOf(item) }
                     if (bitmap == null) {
                         AiAnswer(null, null)
-                    } else if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
+                    } else if (_state.value.aiModel == AiModel.GEMINI && settings.geminiReady && NetworkGate.isAllowed) {
                         val result = GeminiClient.readImage(settings.activeGeminiKey, ImageStore.toPng(bitmap))
                         AiAnswer(result.text, result.error)
                     } else {
@@ -1109,17 +1045,37 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun transcribeVoiceBlock(itemId: String, file: File) {
         viewModelScope.launch {
+            if (NetworkGate.isBlocked) {
+                // 외부 인터넷 연결이 꺼져 있으면 음성 인식 서비스를 부르지 않습니다(녹음은 본문에 그대로).
+                _state.update {
+                    it.copy(
+                        transcribingId = null,
+                        busyLabel = null,
+                        message = NetworkGate.blockedMessage("음성 받아쓰기") + " 녹음은 본문에 넣었습니다.",
+                    )
+                }
+                return@launch
+            }
             _state.update { it.copy(transcribingId = itemId, busyLabel = "음성 메모를 받아쓰는 중…") }
             val locale = Locale.getDefault()
             var text: String? = null
             var error: String? = null
 
-            val local = AudioTranscriber.transcribe(getApplication(), file, locale)
+            // 긴 녹음은 7초 조각으로 나눠 받아씁니다. 지금 몇 조각째인지 화면에 보여 줍니다.
+            val local = AudioTranscriber.transcribe(getApplication(), file, locale) { done, total ->
+                if (total > 1) {
+                    _state.update {
+                        it.copy(busyLabel = "음성 메모를 받아쓰는 중… ($done/$total)")
+                    }
+                }
+            }
             text = local.text
             error = local.error
 
             // 녹음 파일을 클라우드로 보내는 일이라, 사용자가 제미나이 API 모델을 골라 둔 경우에만 대신 받아씁니다.
-            if (text.isNullOrBlank() && _state.value.aiModel == AiModel.GEMINI && settings.geminiReady) {
+            if (text.isNullOrBlank() && _state.value.aiModel == AiModel.GEMINI && settings.geminiReady &&
+                NetworkGate.isAllowed
+            ) {
                 val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
                 if (bytes != null) {
                     if (bytes.size > GeminiClient.MAX_AUDIO_BYTES) {
@@ -1335,7 +1291,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun engineLabel(plan: AiRouting.Plan): String = when (plan.engine) {
         AiRouting.Engine.GEMINI -> "제미나이 API (${GeminiClient.MODEL})"
-        AiRouting.Engine.ON_DEVICE -> "온디바이스 Qwen2.5-1.5B + 날짜 파서"
         AiRouting.Engine.BASIC -> "기본 날짜·시간 파서"
     }
 
@@ -1364,7 +1319,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val plan = AiRouting.plan(
             model = _state.value.aiModel,
             geminiKey = settings.activeGeminiKey,
-            onDeviceReady = modelStore.ready(),
+            online = NetworkGate.isAllowed,
         )
         val target = if (_state.value.accountEmail != null) ScheduleTarget.GOOGLE else ScheduleTarget.PHONE
         _state.update {
@@ -1408,19 +1363,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         val (parsed, used) = EventJson.toDraft(text, source, now)
                         if (!used) engineNote = "제미나이 답을 읽지 못해 기본 파서로 뽑았습니다."
-                        parsed
-                    }
-                }
-                plan.engine == AiRouting.Engine.ON_DEVICE -> {
-                    val path = modelStore.currentFile()?.absolutePath.orEmpty()
-                    val answer = OnDeviceLlm.extractEvent(getApplication(), path, source, now)
-                    val raw = answer.text
-                    if (raw.isNullOrBlank()) {
-                        engineNote = (answer.error ?: "온디바이스 답이 비었습니다.") + " 기본 파서로 뽑았습니다."
-                        EventParser.parse(source, now)
-                    } else {
-                        val (parsed, used) = EventJson.toDraft(raw, source, now)
-                        if (!used) engineNote = "온디바이스 답을 읽지 못해 기본 파서로 뽑았습니다."
                         parsed
                     }
                 }
@@ -1501,6 +1443,18 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 description = dialog.description.trim(),
             )
             if (dialog.target == ScheduleTarget.GOOGLE) {
+                if (NetworkGate.isBlocked) {
+                    _state.update {
+                        it.copy(
+                            schedule = it.schedule?.copy(
+                                saving = false,
+                                error = NetworkGate.blockedMessage("구글 캘린더 등록"),
+                                canFallback = true,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
                 try {
                     val client = GoogleCalendarClient { force -> googleAuth.calendarToken(force) }
                     client.createEvent(event, zone)
@@ -1620,7 +1574,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val plan = AiRouting.plan(
             model = model,
             geminiKey = settings.activeGeminiKey,
-            onDeviceReady = modelStore.ready(),
+            online = NetworkGate.isAllowed,
         )
         _state.update {
             it.copy(
@@ -1677,7 +1631,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         val plan = AiRouting.plan(
             model = _state.value.aiModel,
             geminiKey = settings.activeGeminiKey,
-            onDeviceReady = modelStore.ready(),
+            online = NetworkGate.isAllowed,
         )
         val label = if (plan.engine == AiRouting.Engine.BASIC) "기본 정리 (규칙)" else plan.label
         _state.update {
@@ -1713,11 +1667,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         !plan.ready -> AiAnswer(null, plan.problem)
         plan.engine == AiRouting.Engine.GEMINI -> {
             val result = GeminiClient.cleanup(settings.activeGeminiKey, text)
-            AiAnswer(result.text, result.error)
-        }
-        plan.engine == AiRouting.Engine.ON_DEVICE -> {
-            val path = modelStore.currentFile()?.absolutePath.orEmpty()
-            val result = OnDeviceLlm.cleanup(getApplication(), path, text)
             AiAnswer(result.text, result.error)
         }
         // 기본 모드: AI 없이 맞춤법·띄어쓰기·중복 줄·빈 줄만 규칙으로 정리합니다.
@@ -1810,14 +1759,57 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         settings = settings.copy(aiModel = model)
         settingsStore.save(settings)
         _state.update { it.copy(aiModel = model) }
-        when (model) {
-            // 온디바이스 Qwen: 폰에 모델이 있으면 바로 쓰고, 없으면 다른 지니 앱에서 다시 받지 않고 가져옵니다.
-            AiModel.ON_DEVICE -> prepareOnDevice()
-            else -> {
-                OnDeviceLlm.release()
-                refreshSharedModel()
+    }
+
+    /**
+     * 설정 › 인터넷의 '외부 인터넷 연결 허용'을 켜고 끕니다.
+     *
+     * 끄면 지금 돌고 있는 드라이브 동기화·새 버전 확인을 멈추고, 켜면 로그인한 계정의 동기화와
+     * 새 버전 확인을 다시 시작합니다. 메모는 폰 안에서 그대로 이어 쓸 수 있습니다.
+     */
+    fun setInternetAllowed(allow: Boolean) {
+        if (settings.internetAllowed == allow) return
+        settings = settings.copy(internetAllowed = allow)
+        settingsStore.save(settings)
+        NetworkGate.set(allow)
+        _state.update { it.copy(internetAllowed = allow) }
+        if (!allow) {
+            sync.stop()
+            UpdateService.cancel(getApplication())
+            _state.update {
+                it.copy(
+                    syncState = SyncState.IDLE,
+                    syncMessage = NetworkGate.blockedMessage("드라이브 동기화"),
+                    update = it.update.copy(downloading = false, checking = false, percent = null),
+                    message = "외부 인터넷 연결을 껐습니다. 폰 안에서 되는 일만 합니다.",
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                syncMessage = null,
+                message = "외부 인터넷 연결을 켰습니다. 제미나이·드라이브 동기화·업데이트 확인을 다시 씁니다.",
+            )
+        }
+        if (googleAuth.currentUser != null) {
+            viewModelScope.launch {
+                try {
+                    googleAuth.currentToken()
+                    beginSync()
+                } catch (e: DriveConsentRequired) {
+                    _state.update {
+                        it.copy(
+                            syncState = SyncState.ERROR,
+                            syncMessage = "드라이브 접근 권한이 필요합니다. 설정에서 '드라이브 다시 연결'을 눌러 주세요.",
+                        )
+                    }
+                } catch (e: Exception) {
+                    _state.update { it.copy(syncState = SyncState.ERROR, syncMessage = e.message) }
+                }
             }
         }
+        autoCheckUpdate()
     }
 
     fun setGeminiKey(key: String) {
@@ -1832,134 +1824,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // -- 온디바이스 모델(다른 지니 앱과 나눠 씀) -------------------------------
-
-    /** 폰에 있는 공유 모델 상태를 다시 읽습니다. */
-    fun refreshModelStatus() {
-        viewModelScope.launch {
-            val status = withContext(Dispatchers.IO) { modelStore.status() }
-            _state.update { it.copy(modelStatus = status) }
-        }
-    }
-
-    /** 다른 지니 앱(브라우저·장기·자막·포토)이 나눠 줄 모델이 있는지 찾습니다. */
-    fun refreshSharedModel() {
-        viewModelScope.launch {
-            val shared = withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
-            _state.update { it.copy(sharedModel = shared) }
-        }
-    }
-
-    /**
-     * 온디바이스 Qwen 을 고른 직후: 폰에 모델이 있으면 그대로 쓰고,
-     * 없으면 다른 지니 앱이 받아 둔 모델을 다시 내려받지 않고 바로 가져옵니다.
-     */
-    private fun prepareOnDevice() {
-        viewModelScope.launch {
-            if (withContext(Dispatchers.IO) { modelStore.ready() }) {
-                _state.update { it.copy(modelStatus = modelStore.status()) }
-                return@launch
-            }
-            val shared = withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
-            _state.update { it.copy(sharedModel = shared) }
-            if (shared != null) importSharedModel(shared)
-        }
-    }
-
-    /**
-     * 다른 지니 앱의 모델을 이 앱으로 복사해 옵니다.
-     * 수백 MB 를 복사하므로 이때도 포그라운드 서비스가 맡아 화면이 꺼져도 이어 갑니다.
-     */
-    fun importSharedModel(target: SharedModel? = null) {
-        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
-        viewModelScope.launch {
-            val shared = target
-                ?: _state.value.sharedModel
-                ?: withContext(Dispatchers.IO) { ModelShare.findShared(getApplication()) }
-            if (shared == null) {
-                _state.update {
-                    it.copy(sharedModel = null, message = "다른 지니 앱에 받아 둔 모델이 없습니다. 한 번만 내려받아 주세요.")
-                }
-                return@launch
-            }
-            _state.update { it.copy(sharedModel = shared) }
-            ModelDownloadService.startSharedImport(getApplication(), shared)
-        }
-    }
-
-    /**
-     * 온디바이스 모델(Qwen2.5-1.5B, 약 1.6GB)을 내려받습니다. 한 번 받으면 다른 지니 앱과 함께 씁니다.
-     * 화면이 꺼지거나 다른 앱으로 넘어가도 멈추지 않도록 포그라운드 서비스가 받습니다.
-     */
-    fun downloadOnDeviceModel(url: String = ModelStore.DEFAULT_URL) {
-        if (_state.value.downloadingModel || ModelDownloadBus.isRunning()) return
-        ModelDownloadService.startModelDownload(
-            getApplication(),
-            url.trim().ifEmpty { ModelStore.DEFAULT_URL },
-        )
-    }
-
-    /** 폰에 있는 모델 파일을 골라 온디바이스 모델로 씁니다(다른 지니 앱과도 함께 씀). */
-    fun importOnDeviceModel(uri: Uri) {
-        if (_state.value.downloadingModel) return
-        viewModelScope.launch {
-            _state.update { it.copy(downloadingModel = true, modelProgress = "모델 파일을 복사하는 중…", modelPercent = null) }
-            val result = runCatching {
-                withContext(Dispatchers.IO) {
-                    val input = getApplication<Application>().contentResolver.openInputStream(uri)
-                        ?: throw java.io.IOException("고른 파일을 열 수 없습니다")
-                    modelStore.importFrom(input) { done, total ->
-                        reportProgress("복사", done, total)
-                    }
-                }
-            }
-            finishModelWork(result, "고른 모델 파일을 준비했습니다. 이제 폰 안에서 요약합니다.")
-        }
-    }
-
-    fun deleteOnDeviceModel() {
-        OnDeviceLlm.release()
-        modelStore.delete()
-        settings = settings.copy(onDeviceModelPath = "")
-        settingsStore.save(settings)
-        _state.update {
-            it.copy(
-                modelStatus = modelStore.status(),
-                sharedModel = null,
-                modelProgress = null,
-                modelPercent = null,
-                message = "온디바이스 모델을 지웠습니다.",
-            )
-        }
-        refreshSharedModel()
-    }
-
-    /** 진행 상황을 "내려받는 중 42% (240MB / 555MB)" 처럼 보여 줍니다. */
-    private fun reportProgress(verb: String, done: Long, total: Long) {
-        val label = if (total > 0) {
-            "$verb ${done * 100 / total}% (${ModelStatus.sizeText(done)} / ${ModelStatus.sizeText(total)})"
-        } else {
-            "$verb ${ModelStatus.sizeText(done)}"
-        }
-        val percent = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else null
-        _state.update { it.copy(modelProgress = label, modelPercent = percent) }
-    }
-
-    private fun finishModelWork(result: Result<java.io.File>, success: String) {
-        val status = modelStore.status()
-        _state.update {
-            it.copy(
-                downloadingModel = false,
-                modelProgress = null,
-                modelPercent = null,
-                modelStatus = status,
-                sharedModel = if (status.ready) null else it.sharedModel,
-                message = if (result.isSuccess) success else result.exceptionOrNull()?.message ?: "모델을 준비하지 못했습니다.",
-            )
-        }
-        if (!status.ready) refreshSharedModel()
-    }
-
     /** 고른 모델로 요약을 맡길 엔진과, 쓸 수 없을 때의 안내. */
     private suspend fun aiAnswer(plan: AiRouting.Plan, source: String): AiAnswer {
         val problem = plan.problem
@@ -1967,12 +1831,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         return when (plan.engine) {
             AiRouting.Engine.GEMINI -> {
                 val result = GeminiClient.summarize(settings.activeGeminiKey, source)
-                AiAnswer(result.text, result.error)
-            }
-            AiRouting.Engine.ON_DEVICE -> {
-                // 예전 자리(ondevice/)에 받아 둔 모델도 currentFile() 이 찾아 줍니다.
-                val path = modelStore.currentFile()?.absolutePath.orEmpty()
-                val result = OnDeviceLlm.summarize(getApplication(), path, source)
                 AiAnswer(result.text, result.error)
             }
             AiRouting.Engine.BASIC -> AiAnswer(Summarizer.summarize(source), null)
@@ -1988,11 +1846,24 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun autoCheckUpdate() {
         val app = getApplication<Application>()
         val local = com.jinisoft.jinimemo.BuildConfig.VERSION_NAME
+        // 이미 받아 둔 새 버전은 인터넷 없이도 알려 줍니다(설치 파일은 폰 안에 있으니까).
         val ready = UpdateManager.readyVersion(app)
         if (ready != null && Version.isNewer(ready, local) && !UpdateManager.isDeferred(app, ready)) {
             _state.update {
                 it.copy(
                     update = it.update.copy(checked = true, readyVersion = ready, offerVersion = ready),
+                )
+            }
+            return
+        }
+        // '외부 인터넷 연결 허용'이 꺼져 있으면 새 버전을 확인하지 않습니다.
+        if (NetworkGate.isBlocked) {
+            _state.update {
+                it.copy(
+                    update = it.update.copy(
+                        checking = false,
+                        error = "외부 인터넷 연결이 꺼져 있어 새 버전을 확인하지 않았습니다.",
+                    ),
                 )
             }
             return
@@ -2039,6 +1910,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 설정의 '최신 버전 확인' — '나중에'를 눌러 둔 버전이라도 다시 받습니다. */
     fun checkForUpdate() {
+        if (NetworkGate.isBlocked) {
+            _state.update { it.copy(message = NetworkGate.blockedMessage("새 버전 확인")) }
+            return
+        }
         if (_state.value.update.checking || _state.value.update.downloading) return
         _state.update { it.copy(update = it.update.copy(checking = true, error = null, latest = false)) }
         UpdateService.checkAndDownload(getApplication(), force = true)
@@ -2105,6 +1980,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signIn(activity: Activity) {
         if (_state.value.signingIn) return
+        if (NetworkGate.isBlocked) {
+            _state.update { it.copy(message = NetworkGate.blockedMessage("Google 로그인")) }
+            return
+        }
         _state.update { it.copy(signingIn = true) }
         viewModelScope.launch {
             try {
@@ -2147,6 +2026,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 드라이브 접근 동의를 다시 요청합니다(설정 화면). */
     fun reconnect(activity: Activity) {
         if (_state.value.signingIn) return
+        if (NetworkGate.isBlocked) {
+            _state.update { it.copy(message = NetworkGate.blockedMessage("드라이브 다시 연결")) }
+            return
+        }
         _state.update { it.copy(signingIn = true) }
         viewModelScope.launch {
             try {
@@ -2165,6 +2048,10 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     fun onConsentResult(granted: Boolean) {
         val purpose = _state.value.consentPurpose
         _state.update { it.copy(pendingConsent = null, consentPurpose = ConsentPurpose.DRIVE) }
+        if (NetworkGate.isBlocked) {
+            _state.update { it.copy(message = NetworkGate.blockedMessage("드라이브·캘린더 연결")) }
+            return
+        }
         if (purpose == ConsentPurpose.CALENDAR) {
             if (!granted) {
                 _state.update {
@@ -2224,6 +2111,17 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
      * 다 불러오면(SYNCING 을 벗어나면) 로딩 표시를 감춥니다.
      */
     private fun beginSync() {
+        if (NetworkGate.isBlocked) {
+            initialSyncPending = false
+            _state.update {
+                it.copy(
+                    loadingFromDrive = false,
+                    syncState = SyncState.IDLE,
+                    syncMessage = NetworkGate.blockedMessage("드라이브 동기화"),
+                )
+            }
+            return
+        }
         initialSyncPending = true
         _state.update { it.copy(loadingFromDrive = true) }
         sync.start()
@@ -2231,7 +2129,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 앱이 다시 앞으로 나올 때 다른 폰의 변경을 확인합니다. */
     fun refreshNow() {
-        if (_state.value.accountEmail != null) sync.pullNow()
+        if (_state.value.accountEmail != null && NetworkGate.isAllowed) sync.pullNow()
     }
 
     override fun onCleared() {
@@ -2239,7 +2137,6 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         recorder = null
         AudioPlayer.stop()
         tts.release()
-        OnDeviceLlm.release()
         super.onCleared()
     }
 
@@ -2284,6 +2181,24 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
             val stillThere = list.any { it.id == current.selectedId }
             val editingDraft = current.selectedId != null && !current.editingSaved
             val selection = if (stillThere || editingDraft) current.selectedId else null
+
+            // 앱을 처음 열었을 때(v1.1.8): 지킬 메모가 없으면 **가장 최근에 고친 메모**를 바로 열어 줍니다.
+            // 위젯에서 특정 메모를 눌러 들어왔거나(pendingOpenId), 이미 쓰던 메모·빈 메모가 있으면 그대로 둡니다.
+            // 폰에 메모가 아직 없어 드라이브에서 받아 오는 중이면, 다 받아 온 뒤(first still false) 열어 줍니다.
+            val emptyDraft = !current.editingSaved && current.title.isBlank() && current.content.isBlank() &&
+                current.strokes.isEmpty() && current.blocks.isEmpty() && current.attachments.isEmpty()
+            if (!startNotePicked && pendingOpenId == null && list.isNotEmpty() && (selection == null || emptyDraft)) {
+                val recent = list.firstOrNull { !it.isLocked }
+                if (recent != null) {
+                    startNotePicked = true
+                    applyNote(recent)
+                    _state.update { it.copy(notes = list) }
+                    tryOpenPending()
+                    refreshWidgetSoon()
+                    return@launch
+                }
+            }
+
             val selectedNote = list.firstOrNull { it.id == selection }
             if (selectedNote != null && !editingDraft && selectedNote.updatedAt > (current.savedAt ?: 0L)) {
                 // 다른 폰에서 이 메모가 바뀌었으면 편집 화면도 새 내용으로.

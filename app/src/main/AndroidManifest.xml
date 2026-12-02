@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Google 로그인과 Firestore 동기화에 인터넷이 필요합니다. 모델 내려받기에도 씁니다. -->
+    <!-- Google 로그인·드라이브 동기화·제미나이·업데이트 확인에 인터넷이 필요합니다.
+         설정 › 인터넷에서 '외부 인터넷 연결 허용'을 끄면 앱은 이 연결을 하나도 쓰지 않습니다. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- 모델(555MB·1.6GB)을 화면이 꺼져도 끝까지 받도록 포그라운드 서비스로 받습니다. -->
+    <!-- 새 버전 APK 를 화면이 꺼져도 끝까지 받도록 포그라운드 서비스로 받습니다. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <!-- 안드로이드 13+ 에서 다운로드 진행률을 알림바에 보여 주려면 필요합니다. -->
+    <!-- 안드로이드 13+ 에서 다운로드 진행률·새 버전 준비 알림을 보여 주려면 필요합니다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 본문에 넣을 음성 메모를 녹음합니다(누를 때 사용자에게 허용을 묻습니다). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -25,26 +26,6 @@
          (폰 설정에서 '이 출처의 앱 설치'를 한 번 허용해야 설치됩니다) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!--
-      지니 앱끼리 온디바이스 Gemma 4 모델을 나눠 쓰기 위한 권한.
-      protectionLevel=signature 라서 같은 릴리스 서명 키(jini-apps-release.p12)로 서명된
-      지니 앱에만 주어집니다.
-    -->
-    <permission
-        android:name="com.ryujini.permission.JINI_MODEL_SHARE"
-        android:protectionLevel="signature" />
-    <uses-permission android:name="com.ryujini.permission.JINI_MODEL_SHARE" />
-
-    <!-- Android 11+ 패키지 가시성: 다른 지니 앱의 modelshare provider 를 찾아볼 수 있게 합니다. -->
-    <queries>
-        <provider android:authorities="com.ryujini.cleanshieldbrowser.modelshare" />
-        <provider android:authorities="com.ryujini.jinijanggi.modelshare" />
-        <provider android:authorities="com.ryujini.jakolivesubtitle.modelshare" />
-        <provider android:authorities="com.ryujini.jiniphoto.modelshare" />
-        <provider android:authorities="com.jinisoft.jinimemo.modelshare" />
-        <provider android:authorities="com.ryujini.jinimemo.modelshare" />
-    </queries>
-
     <application
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_rules"
@@ -54,17 +35,6 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="false"
         android:theme="@style/Theme.JiniMemo">
-
-        <!--
-          이 앱이 받아 둔 온디바이스 Gemma 4 모델을 같은 서명 키의 다른 지니 앱에 나눠 줍니다.
-          두 주소를 함께 답니다: 규칙대로 만든 <applicationId>.modelshare 와,
-          다른 지니 앱이 com.ryujini.* 이름 규칙으로 찾아올 때 쓰는 주소.
-        -->
-        <provider
-            android:name=".model.JiniModelShareProvider"
-            android:authorities="com.jinisoft.jinimemo.modelshare;com.ryujini.jinimemo.modelshare"
-            android:exported="true"
-            android:permission="com.ryujini.permission.JINI_MODEL_SHARE" />
 
         <!--
           메모에 붙인 사진·동영상·음성·첨부파일과 미리 받아 둔 새 버전 APK 를 다른 앱
@@ -95,13 +65,8 @@
                 android:resource="@xml/memo_widget_info" />
         </receiver>
 
-        <!-- 온디바이스 모델 다운로드: 화면이 꺼져도 진행되도록 포그라운드(dataSync)로 돕니다. -->
-        <service
-            android:name=".update.ModelDownloadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- 새 버전 확인·미리 받기: 앱이 시작될 때 조용히 돌며 APK 를 받아 둡니다. -->
+        <!-- 새 버전 확인·미리 받기: 앱이 시작될 때 조용히 돌며 APK 를 받아 둡니다.
+             '외부 인터넷 연결 허용'이 꺼져 있으면 시작하지 않습니다. -->
         <service
             android:name=".update.UpdateService"
             android:exported="false"

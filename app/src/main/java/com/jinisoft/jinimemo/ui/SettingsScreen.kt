@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -48,11 +49,9 @@ import com.jinisoft.jinimemo.BuildConfig
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.SyncState
-import com.jinisoft.jinimemo.model.ModelStatus
-import com.jinisoft.jinimemo.model.ModelStore
 import com.jinisoft.jinimemo.update.UpdateChecker
 
-/** 설정 화면: 계정·동기화, AI 모델, 테마, 최신 버전, 앱 정보. */
+/** 설정 화면: 계정·동기화, 인터넷, AI 모델, 테마, 최신 버전, 앱 정보. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -64,11 +63,7 @@ fun SettingsScreen(
     onAiModel: (AiModel) -> Unit,
     onGeminiKey: (String) -> Unit,
     onTheme: (ThemeMode) -> Unit,
-    onRefreshModel: () -> Unit,
-    onImportSharedModel: () -> Unit,
-    onDownloadModel: (String) -> Unit,
-    onDeleteModel: () -> Unit,
-    onImportModel: () -> Unit,
+    onInternet: (Boolean) -> Unit,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenReleasePage: () -> Unit,
@@ -172,9 +167,40 @@ fun SettingsScreen(
                 }
             }
 
+            SettingsCard(title = "인터넷") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "외부 인터넷 연결 허용",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (state.internetAllowed) "켜짐 · 제미나이·드라이브 동기화·업데이트 확인·온라인 받아쓰기를 씁니다."
+                            else "꺼짐 · 폰 안에서 되는 일만 합니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = state.internetAllowed, onCheckedChange = onInternet)
+                }
+                Text(
+                    if (state.internetAllowed) {
+                        "끄면 제미나이 API, Google 드라이브 동기화·로그인, 자동 업데이트 확인, 온라인 음성 받아쓰기, 온라인 읽어 주기, 손글씨 모델 내려받기가 모두 멈춥니다. 메모 쓰기·열기·편집·저장과 기본 요약은 그대로 됩니다."
+                    } else {
+                        "지금은 외부 인터넷 연결이 모두 막혀 있습니다. 메모 쓰기·열기·편집·저장, 기본 요약, 기기 읽어 주기는 그대로 되고, 제미나이·드라이브 동기화·업데이트 확인을 누르면 이 설정을 켜 달라는 안내가 나옵니다."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
             SettingsCard(title = "AI 모델") {
                 Text(
-                    "요약과 손글씨 글자 읽기에 쓸 방식을 고릅니다.",
+                    "요약·본문 정리·손글씨 읽기에 쓸 방식을 고릅니다.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -182,31 +208,14 @@ fun SettingsScreen(
                     model = AiModel.BASIC,
                     current = state.aiModel,
                     title = "기본",
-                    description = "API 키나 모델 다운로드 없이 바로 동작합니다. 요약은 폰 안에서 핵심 문장을 골라 만들고, 손글씨는 ML Kit, 읽어 주기는 신경망 음성(기기 음성 대체)을 씁니다.",
+                    description = "API 키도 인터넷도 필요 없습니다. 요약은 폰 안에서 핵심 문장을 골라 만들고, 손글씨는 ML Kit, 읽어 주기는 기기 음성을 씁니다.",
                     onSelect = onAiModel,
                 )
-                ModelOption(
-                    model = AiModel.ON_DEVICE,
-                    current = state.aiModel,
-                    title = "온디바이스 (Qwen2.5-1.5B · 지니 앱 공유)",
-                    description = "폰 안에서만 요약합니다(Qwen2.5-1.5B Instruct, 약 1.6GB). 다른 지니 앱(브라우저·장기·자막·포토)이 이미 받아 둔 모델이 있으면 다시 받지 않고 그대로 가져와 씁니다. 인터넷·API 키가 필요 없고 메모가 밖으로 나가지 않습니다.",
-                    onSelect = onAiModel,
-                )
-                if (state.aiModel == AiModel.ON_DEVICE) {
-                    OnDeviceModelSection(
-                        state = state,
-                        onRefresh = onRefreshModel,
-                        onImportShared = onImportSharedModel,
-                        onDownload = onDownloadModel,
-                        onImport = onImportModel,
-                        onDelete = onDeleteModel,
-                    )
-                }
                 ModelOption(
                     model = AiModel.GEMINI,
                     current = state.aiModel,
                     title = "제미나이 API",
-                    description = "Gemini API 키를 넣으면 gemini-2.5-flash 모델로 더 자연스러운 요약과 손글씨·사진 글자 인식을 합니다. 키 칸을 비워 두면 앱에 들어 있는 기본 키로 동작합니다. 키는 이 폰에만 저장됩니다.",
+                    description = "Gemini API 키를 넣으면 더 자연스러운 요약·본문 정리와 손글씨·사진 글자 인식을 합니다. 키 칸을 비워 두면 앱에 들어 있는 기본 키로 동작합니다. 키는 이 폰에만 저장됩니다.",
                     onSelect = onAiModel,
                 )
                 if (state.aiModel == AiModel.GEMINI) {
@@ -298,100 +307,6 @@ fun SettingsScreen(
                 SettingRow("개발자 서버", "사용 안 함")
             }
         }
-    }
-}
-
-@Composable
-private fun OnDeviceModelSection(
-    state: NotesUiState,
-    onRefresh: () -> Unit,
-    onImportShared: () -> Unit,
-    onDownload: (String) -> Unit,
-    onImport: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var url by remember { mutableStateOf(ModelStore.DEFAULT_URL) }
-    val status = state.modelStatus
-    val sizeLabel = ModelStatus.SIZE_LABEL
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "모델: ${status.summary}",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = if (status.ready) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onRefresh, enabled = !state.downloadingModel) { Text("다시 확인") }
-        }
-
-        if (state.downloadingModel) {
-            val percent = state.modelPercent
-            if (percent != null) {
-                LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
-            } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Text(state.modelProgress ?: "준비 중…", style = MaterialTheme.typography.bodySmall)
-        }
-
-        if (!status.ready) {
-            state.sharedModel?.let { shared ->
-                Text(
-                    "다른 지니 앱(${shared.label})이 나눠 줄 모델이 있습니다 · ${shared.sizeLabel}",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                TextButton(onClick = onImportShared, enabled = !state.downloadingModel) {
-                    Text("지금 가져오기 (다시 받지 않음)")
-                }
-            }
-            Text(
-                "처음 한 번만 내려받으면($sizeLabel) 같은 서명 키의 다른 지니 앱(브라우저·장기·자막·포토)과 함께 씁니다. 한 앱이 받아 두면 나머지는 다시 받지 않습니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text("모델 주소", style = MaterialTheme.typography.labelSmall) },
-                textStyle = MaterialTheme.typography.bodySmall,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { onDownload(url) }, enabled = !state.downloadingModel) {
-                    Text("내려받기")
-                }
-                TextButton(onClick = onImport, enabled = !state.downloadingModel) {
-                    Text("기기에 받은 파일 불러오기")
-                }
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "다른 지니 앱(브라우저·장기·자막·포토)도 이 모델을 함께 씁니다.",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                TextButton(onClick = onDelete, enabled = !state.downloadingModel) {
-                    Text("모델 지우기", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        }
-        Text(
-            "모델이 응답하지 않으면 위의 '기본'으로 바꿔 폰 안 요약을 그대로 쓸 수 있습니다.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

@@ -32,8 +32,8 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.1.7"
+        versionCode = 10
+        versionName = "1.1.8"
 
         // 내장 Gemini 키. 공개 저장소에 키 원문을 적지 않으려고, CI(GitHub Actions)가
         // secret(GEMINI_API_KEY)을 환경변수로 넘겨 줄 때만 빌드에 들어갑니다.
@@ -147,9 +147,9 @@ dependencies {
     // 사진 속 한국어 글자 인식 (모델은 Google Play 서비스가 필요할 때 내려받습니다)
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.0")
 
-    // 온디바이스 AI (MediaPipe LLM Inference). 모델 파일은 앱에 넣지 않고 설정에서 내려받습니다.
-    // Gemma 4 모델은 같은 서명 키의 다른 지니 앱과 나눠 씁니다(content://…modelshare).
-    implementation("com.google.mediapipe:tasks-genai:0.10.24")
+    // 온디바이스 LLM(MediaPipe) 의존성은 v1.1.8 에서 뺐습니다.
+    // AI 모델 선택지를 '기본 / 제미나이 API' 둘로 줄이면서 온디바이스 모델(Qwen2.5-1.5B) 코드와
+    // 함께 지웠고, 그만큼 APK 도 가벼워졌습니다.
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

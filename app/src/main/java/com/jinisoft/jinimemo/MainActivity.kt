@@ -112,13 +112,6 @@ class MainActivity : ComponentActivity() {
         if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    /** 폰에 있는 온디바이스 모델 파일(.task) 고르기 — 지니 앱 공유 Qwen 모델로 쓰기. */
-    private val modelPicker = registerForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.importOnDeviceModel(uri)
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -196,14 +189,7 @@ class MainActivity : ComponentActivity() {
                                 onAiModel = viewModel::setAiModel,
                                 onGeminiKey = viewModel::setGeminiKey,
                                 onTheme = viewModel::setTheme,
-                                onRefreshModel = viewModel::refreshModelStatus,
-                                onImportSharedModel = { viewModel.importSharedModel() },
-                                onDownloadModel = { url ->
-                                    askNotificationPermissionIfNeeded()
-                                    viewModel.downloadOnDeviceModel(url)
-                                },
-                                onDeleteModel = viewModel::deleteOnDeviceModel,
-                                onImportModel = { modelPicker.launch(arrayOf("*/*")) },
+                                onInternet = viewModel::setInternetAllowed,
                                 onCheckUpdate = viewModel::checkForUpdate,
                                 onInstallUpdate = viewModel::installUpdate,
                                 onOpenReleasePage = {
@@ -340,6 +326,8 @@ class MainActivity : ComponentActivity() {
         }
         // 홈 화면 위젯에서 눌러 들어온 경우 그 메모를 열거나 새 메모로 시작합니다.
         handleIntent(intent)
+        // 새 버전을 미리 받아 두었다는 알림을 보여 주려면 알림 권한이 필요합니다(인터넷을 쓰는 경우에만).
+        if (viewModel.state.value.internetAllowed) askNotificationPermissionIfNeeded()
     }
 
     override fun onNewIntent(intent: Intent) {

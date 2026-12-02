@@ -25,7 +25,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -68,6 +70,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -190,50 +193,55 @@ fun NotesScreen(
                             Icon(Icons.Filled.MoreVert, contentDescription = "더 보기")
                         }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("본문에 넣기 (음성·사진·파일)") },
-                                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            val current = state.notes.firstOrNull { it.id == state.selectedId }
+                            // 메뉴는 글자 크기·길이·아이콘 자리를 모두 같게 맞춥니다(MemoMenuItem).
+                            MemoMenuItem(
+                                label = "본문에 넣기",
+                                icon = Icons.Filled.Add,
                                 onClick = {
                                     moreOpen = false
                                     insertOpen = true
                                 },
                             )
-                            DropdownMenuItem(
-                                text = { Text("사진·비디오 줄에 붙이기") },
-                                leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            MemoMenuItem(
+                                label = "사진 줄에 붙이기",
+                                icon = Icons.Filled.Add,
                                 onClick = {
                                     moreOpen = false
                                     onPickMedia()
                                 },
                             )
-                            val current = state.notes.firstOrNull { it.id == state.selectedId }
                             if (current != null) {
-                                DropdownMenuItem(
-                                    text = { Text("AI 본문 정리") },
+                                MemoMenuItem(
+                                    label = "AI 본문 정리",
+                                    icon = Icons.Filled.Edit,
                                     onClick = {
                                         moreOpen = false
                                         onCleanup(current.id)
                                     },
                                 )
                                 val pinned = state.widgetNoteId == current.id
-                                DropdownMenuItem(
-                                    text = { Text(if (pinned) "위젯 고정 해제" else "위젯에 이 메모 고정") },
-                                    leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
+                                MemoMenuItem(
+                                    label = if (pinned) "위젯 고정 해제" else "위젯에 고정",
+                                    icon = Icons.Filled.Star,
                                     onClick = {
                                         moreOpen = false
                                         onSetWidgetNote(if (pinned) null else current.id)
                                     },
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(if (current.isLocked) "암호 잠금 해제" else "암호 잠금") },
+                                MemoMenuItem(
+                                    label = if (current.isLocked) "암호 잠금 해제" else "암호 잠금",
+                                    icon = Icons.Filled.Lock,
                                     onClick = {
                                         moreOpen = false
                                         if (current.isLocked) onRequestUnlock(current.id) else onRequestLock(current.id)
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("이 메모 삭제") },
+                            MemoMenuItem(
+                                label = "이 메모 삭제",
+                                icon = Icons.Filled.Delete,
+                                danger = true,
                                 onClick = {
                                     moreOpen = false
                                     onDeleteNote()
@@ -894,36 +902,42 @@ private fun NoteRow(
             }
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-                text = { Text("📅 일정 등록") },
+            MemoMenuItem(
+                label = "일정 등록",
+                icon = Icons.Filled.DateRange,
                 onClick = {
                     menuOpen = false
                     onSchedule()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("🧹 AI 본문 정리") },
+            MemoMenuItem(
+                label = "AI 본문 정리",
+                icon = Icons.Filled.Edit,
                 onClick = {
                     menuOpen = false
                     onCleanup()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("AI 본문 요약") },
+            MemoMenuItem(
+                label = "AI 본문 요약",
+                icon = Icons.Filled.Edit,
                 onClick = {
                     menuOpen = false
                     onSummarize()
                 },
             )
-            DropdownMenuItem(
-                text = { Text(if (note.isLocked) "암호 잠금 해제" else "암호 잠금") },
+            MemoMenuItem(
+                label = if (note.isLocked) "암호 잠금 해제" else "암호 잠금",
+                icon = Icons.Filled.Lock,
                 onClick = {
                     menuOpen = false
                     onLockToggle()
                 },
             )
-            DropdownMenuItem(
-                text = { Text("삭제") },
+            MemoMenuItem(
+                label = "삭제",
+                icon = Icons.Filled.Delete,
+                danger = true,
                 onClick = {
                     menuOpen = false
                     onDelete()
@@ -931,4 +945,44 @@ private fun NoteRow(
             )
         }
     }
+}
+
+/**
+ * ⋮ 메뉴·꾹 누르기 메뉴의 한 줄 (v1.1.8).
+ *
+ * 메뉴마다 글자 길이와 크기가 달라 들쭉날쭉해 보이던 것을 맞춥니다.
+ * - 글자는 모두 같은 크기(bodyMedium), 한 줄, 폭이 비슷하게 짧은 이름만 씁니다.
+ * - 아이콘을 모두 같은 자리·같은 크기(18dp)로 넣어, 글자가 시작하는 위치를 맞춥니다.
+ * - '삭제'처럼 되돌리기 어려운 항목은 빨간 글자로.
+ */
+@Composable
+private fun MemoMenuItem(
+    label: String,
+    icon: ImageVector?,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (danger) FontWeight.Medium else FontWeight.Normal,
+                color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        leadingIcon = icon?.let { vector ->
+            {
+                Icon(
+                    imageVector = vector,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        onClick = onClick,
+    )
 }

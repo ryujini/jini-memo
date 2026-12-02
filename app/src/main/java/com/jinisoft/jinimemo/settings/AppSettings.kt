@@ -2,6 +2,7 @@ package com.jinisoft.jinimemo.settings
 
 import android.content.Context
 import com.jinisoft.jinimemo.BuildConfig
+import com.jinisoft.jinimemo.net.NetworkGate
 
 /**
  * 빌드에 심어 둔 기본 Gemini 키.
@@ -28,31 +29,30 @@ fun effectiveGeminiKey(savedKey: String, builtInKey: String): String {
     return if (saved.isNotBlank()) saved else builtInKey.trim()
 }
 
-/** 설정에서 고르는 AI 모델. */
+/**
+ * 설정에서 고르는 AI 모델. v1.1.8 부터 두 가지만 남겼습니다.
+ *
+ * 예전 버전에 있던 온디바이스 모델(Qwen2.5-1.5B·Gemma 4) 선택지는 코드와 함께 없앴습니다.
+ * 예전에 그 값을 골라 둔 폰은 [fromStored] 가 '기본'으로 옮겨 줍니다.
+ */
 enum class AiModel(val label: String) {
     /** API 키·모델 다운로드 없이 바로 동작(자체 요약 + ML Kit 손글씨 인식 + 기기 TTS). */
     BASIC("기본"),
 
-    /**
-     * 폰에 받아 둔 온디바이스 모델(Qwen2.5-1.5B)로 폰 안에서 요약합니다.
-     * 같은 서명 키의 다른 지니 앱과 모델 파일 한 벌을 나눠 씁니다(설정 › AI 모델).
-     */
-    ON_DEVICE("온디바이스 (Qwen2.5-1.5B · 지니 앱 공유)"),
-
-    /** Gemini API 키를 넣고 고품질 요약·손글씨/사진 인식을 씁니다. */
+    /** Gemini API 키로 고품질 요약·손글씨/사진 인식. 키 칸이 비면 내장 키를 씁니다. */
     GEMINI("제미나이 API");
 
     companion object {
         /**
-         * 저장해 둔 이름을 모델로. 예전 버전에서 고른 `ON_DEVICE_QWEN`(이 앱에만 받던 Qwen)과
-         * `Gemma 4` 계열 값도 같은 온디바이스 Qwen 으로 옮겨 줍니다(2026-12-01 통일 결정).
+         * 저장해 둔 이름을 모델로. 예전 버전에서 고른 `ON_DEVICE`, `ON_DEVICE_QWEN`,
+         * `GEMMA` 같은 값은 온디바이스 모델을 없앴으므로 '기본'으로 옮겨 줍니다
+         * (앱을 업데이트한 폰이 예전 선택 때문에 막히지 않게).
          */
         fun fromStored(name: String?): AiModel {
             val key = name.orEmpty().trim().uppercase()
             return when {
-                key == "BASIC" -> BASIC
                 key == "GEMINI" -> GEMINI
-                key.contains("ON_DEVICE") || key.contains("GEMMA") || key.contains("QWEN") -> ON_DEVICE
+                key.contains("ON_DEVICE") || key.contains("GEMMA") || key.contains("QWEN") -> BASIC
                 else -> BASIC
             }
         }
@@ -72,11 +72,10 @@ data class AppSettings(
     val theme: ThemeMode = ThemeMode.LIGHT,
     val geminiKey: String = "",
     /**
-     * 예전 버전(v1.1.3 이하)이 이 앱에만 받아 둔 온디바이스 모델 파일의 경로.
-     * v1.1.4 부터는 `filesDir/models` 의 공유 모델 하나만 쓰지만, 예전에 받아 둔 파일을
-     * 찾아 옮기는 데(다시 1.6GB 를 받지 않게) 이 값을 그대로 씁니다.
+     * 외부 인터넷 연결 허용(설정 › 인터넷). 기본값 ON.
+     * 끄면 제미나이·드라이브 동기화·업데이트 확인·온라인 STT/TTS 를 모두 멈추고 폰 안 기능만 씁니다.
      */
-    val onDeviceModelPath: String = "",
+    val internetAllowed: Boolean = true,
     /**
      * 홈 화면 위젯에 고정해 보여 줄 메모 ID. 비어 있으면 위젯이 가장 최근 메모를 보여 줍니다.
      */
@@ -91,9 +90,11 @@ data class AppSettings(
     /** 지금 Gemini 를 부를 때 실제로 쓰는 키(내 키가 비어 있으면 기본 내장 키). */
     val activeGeminiKey: String get() = effectiveGeminiKey(geminiKey, BuiltInGeminiKey.value)
 
-    /** 지금 Gemini 를 바로 쓸 수 있는지(내 키 또는 기본 내장 키). */
+    /** 쓸 수 있는 키가 있는지(내 키 또는 기본 내장 키). */
     val geminiReady: Boolean get() = activeGeminiKey.isNotBlank()
-    val onDeviceReady: Boolean get() = onDeviceModelPath.isNotBlank()
+
+    /** 지금 외부 인터넷을 쓸 수 있는지(설정 + [NetworkGate] 둘 다). */
+    val onlineReady: Boolean get() = internetAllowed && NetworkGate.isAllowed
 }
 
 /** 설정을 폰에 저장합니다(SharedPreferences). */
@@ -101,23 +102,31 @@ class SettingsStore(context: Context) {
 
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(): AppSettings = AppSettings(
-        // 예전에 고른 값(ON_DEVICE_QWEN·Gemma)도 온디바이스 Qwen 하나로 옮겨 읽습니다.
-        aiModel = AiModel.fromStored(prefs.getString(KEY_MODEL, null)),
-        theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.LIGHT,
-        geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
-        onDeviceModelPath = prefs.getString(KEY_ON_DEVICE, "").orEmpty(),
-        widgetNoteId = prefs.getString(KEY_WIDGET_NOTE, "").orEmpty(),
-    )
+    fun load(): AppSettings {
+        val settings = AppSettings(
+            // 예전에 고른 값(ON_DEVICE_QWEN·Gemma)은 온디바이스 모델을 없앴으므로 '기본'이 됩니다.
+            aiModel = AiModel.fromStored(prefs.getString(KEY_MODEL, null)),
+            theme = ThemeMode.entries.firstOrNull { it.name == prefs.getString(KEY_THEME, null) } ?: ThemeMode.LIGHT,
+            geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
+            internetAllowed = prefs.getBoolean(KEY_INTERNET, true),
+            widgetNoteId = prefs.getString(KEY_WIDGET_NOTE, "").orEmpty(),
+        )
+        // 서비스·화면이 어디서 읽든 같은 값을 보도록 바로 옮겨 둡니다.
+        NetworkGate.set(settings.internetAllowed)
+        // 온디바이스 모델을 없앴으므로 남아 있던 경로 값만 지웁니다(받아 둔 파일은 다른 지니 앱이 씁니다).
+        if (prefs.contains(KEY_LEGACY_ON_DEVICE)) prefs.edit().remove(KEY_LEGACY_ON_DEVICE).apply()
+        return settings
+    }
 
     fun save(settings: AppSettings) {
         prefs.edit()
             .putString(KEY_MODEL, settings.aiModel.name)
             .putString(KEY_THEME, settings.theme.name)
             .putString(KEY_GEMINI, settings.geminiKey)
-            .putString(KEY_ON_DEVICE, settings.onDeviceModelPath)
+            .putBoolean(KEY_INTERNET, settings.internetAllowed)
             .putString(KEY_WIDGET_NOTE, settings.widgetNoteId)
             .apply()
+        NetworkGate.set(settings.internetAllowed)
     }
 
     fun setAiModel(model: AiModel) = update { it.copy(aiModel = model) }
@@ -126,7 +135,7 @@ class SettingsStore(context: Context) {
 
     fun setGeminiKey(key: String) = update { it.copy(geminiKey = key.trim()) }
 
-    fun setOnDeviceModelPath(path: String) = update { it.copy(onDeviceModelPath = path) }
+    fun setInternetAllowed(allow: Boolean) = update { it.copy(internetAllowed = allow) }
 
     private fun update(change: (AppSettings) -> AppSettings) = save(change(load()))
 
@@ -135,7 +144,10 @@ class SettingsStore(context: Context) {
         const val KEY_MODEL = "ai_model"
         const val KEY_THEME = "theme"
         const val KEY_GEMINI = "gemini_key"
-        const val KEY_ON_DEVICE = "on_device_model"
+        const val KEY_INTERNET = "internet_allowed"
         const val KEY_WIDGET_NOTE = "widget_note"
+
+        /** 예전 버전이 이 앱에만 받아 둔 온디바이스 모델 경로. 읽지 않고 지우기만 합니다. */
+        const val KEY_LEGACY_ON_DEVICE = "on_device_model"
     }
 }

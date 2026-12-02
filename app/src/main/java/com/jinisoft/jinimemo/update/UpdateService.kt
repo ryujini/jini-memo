@@ -16,6 +16,7 @@ import com.jinisoft.jinimemo.BuildConfig
 import com.jinisoft.jinimemo.MainActivity
 import com.jinisoft.jinimemo.R
 import com.jinisoft.jinimemo.data.Version
+import com.jinisoft.jinimemo.settings.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,12 @@ class UpdateService : Service() {
     private suspend fun work(force: Boolean) {
         val context = applicationContext
         val local = BuildConfig.VERSION_NAME
+
+        // 도는 사이에 사용자가 '외부 인터넷 연결 허용'을 끈 경우: 더 받지 않고 조용히 끝냅니다.
+        if (!SettingsStore(context).load().internetAllowed) {
+            UpdateBus.idle()
+            return
+        }
 
         // 지난번에 미리 받아 둔 새 버전이 있으면 다시 받지 않고 바로 알려 줍니다.
         val ready = UpdateManager.readyVersion(context)
@@ -296,10 +303,24 @@ class UpdateService : Service() {
         private const val READY_REQUEST_CODE = 4312
 
         /**
+         * 새 버전 확인·내려받기를 지금 멈춥니다.
+         * '외부 인터넷 연결 허용'을 껐을 때 부릅니다(받던 도중이면 그만두고 진행률 알림도 지웁니다).
+         */
+        fun cancel(context: Context) {
+            runCatching { context.stopService(Intent(context, UpdateService::class.java)) }
+            UpdateBus.idle()
+        }
+
+        /**
          * 새 버전을 확인하고 미리 받습니다.
          * [force] 가 true 면 '나중에'를 눌러 둔 버전이라도 다시 받습니다(설정의 직접 확인).
          */
         fun checkAndDownload(context: Context, force: Boolean = false) {
+            // '외부 인터넷 연결 허용'이 꺼져 있으면 확인도 내려받기도 하지 않습니다.
+            if (SettingsStore(context).load().internetAllowed.not()) {
+                UpdateBus.idle()
+                return
+            }
             if (UpdateBus.isRunning()) return
             try {
                 ContextCompat.startForegroundService(

@@ -10,43 +10,24 @@ import org.junit.Test
 
 /**
  * 설정의 AI 모델 전환 — 고른 모델이 어느 엔진으로 가고,
- * 모델·키가 없을 때 어떤 안내가 나오는지 확인합니다.
+ * 키·인터넷이 없을 때 어떤 안내가 나오는지 확인합니다.
  *
- * v1.1.4 부터 온디바이스는 Qwen2.5-1.5B 하나입니다(요구사항 3).
+ * v1.1.8 부터 선택지는 기본 / 제미나이 API 두 가지이고, 제미나이 키가 비어 있으면
+ * 빌드에 넣은 기본 키를 씁니다(그래서 여기서는 '키가 없다'는 빌드에 키도 없을 때만 나옵니다).
  */
 class AiRoutingTest {
 
     @Test
     fun basicNeedsNothingAndUsesItsOwnSummary() {
-        val plan = AiRouting.plan(AiModel.BASIC, geminiKey = "", onDeviceReady = false)
+        val plan = AiRouting.plan(AiModel.BASIC, geminiKey = "", online = false)
         assertEquals(AiRouting.Engine.BASIC, plan.engine)
         assertTrue(plan.ready)
         assertNull(plan.problem)
     }
 
     @Test
-    fun onDeviceRunsWhenTheSharedQwenModelIsThere() {
-        val plan = AiRouting.plan(AiModel.ON_DEVICE, geminiKey = "", onDeviceReady = true)
-        assertEquals(AiRouting.Engine.ON_DEVICE, plan.engine)
-        assertTrue(plan.ready)
-        assertTrue("설정에 보이는 이름", plan.label.contains("Qwen2.5-1.5B"))
-        assertFalse("Gemma 선택지는 없어졌습니다", plan.label.contains("Gemma"))
-    }
-
-    @Test
-    fun onDeviceWithoutAModelExplainsWhereToGetIt() {
-        val plan = AiRouting.plan(AiModel.ON_DEVICE, geminiKey = "", onDeviceReady = false)
-        assertEquals(AiRouting.Engine.ON_DEVICE, plan.engine)
-        assertFalse(plan.ready)
-        val problem = plan.problem
-        assertNotNull(problem)
-        assertTrue("모델을 받거나 다른 앱에서 가져오라고 안내해야 합니다", problem!!.contains("설정 > AI 모델"))
-        assertTrue(problem.contains("다른 지니 앱"))
-    }
-
-    @Test
     fun geminiWithoutAKeyAsksForTheKey() {
-        val plan = AiRouting.plan(AiModel.GEMINI, geminiKey = "   ", onDeviceReady = false)
+        val plan = AiRouting.plan(AiModel.GEMINI, geminiKey = "   ", online = true)
         assertEquals(AiRouting.Engine.GEMINI, plan.engine)
         assertFalse(plan.ready)
         assertTrue("키를 넣으라고 안내해야 합니다", plan.problem!!.contains("제미나이 API 키"))
@@ -54,21 +35,36 @@ class AiRoutingTest {
 
     @Test
     fun geminiWithAKeyIsReady() {
-        val plan = AiRouting.plan(AiModel.GEMINI, geminiKey = "AIza-test", onDeviceReady = false)
+        val plan = AiRouting.plan(AiModel.GEMINI, geminiKey = "AIza-test", online = true)
         assertEquals(AiRouting.Engine.GEMINI, plan.engine)
         assertTrue(plan.ready)
         assertTrue("어떤 Gemini 모델인지 알려 줍니다", plan.label.contains("gemini-2.5-flash"))
     }
 
     @Test
+    fun geminiWithInternetOffExplainsTheSetting() {
+        val offline = AiRouting.plan(AiModel.GEMINI, geminiKey = "AIza-test", online = false)
+        assertFalse(offline.ready)
+        val problem = offline.problem
+        assertNotNull(problem)
+        assertTrue("인터넷 설정을 안내해야 합니다", problem!!.contains("외부 인터넷 연결"))
+        assertTrue(problem.contains("설정"))
+        // 기본 모델은 인터넷 없이도 그대로 돕니다.
+        assertTrue(AiRouting.plan(AiModel.BASIC, geminiKey = "", online = false).ready)
+    }
+
+    @Test
     fun switchingModelSwitchesEngine() {
-        val order = AiModel.entries
-        val engines = order.map {
-            AiRouting.plan(it, "AIza-test", onDeviceReady = true).engine
+        val engines = AiModel.entries.map {
+            AiRouting.plan(it, "AIza-test", online = true).engine
         }
-        assertEquals(
-            listOf(AiRouting.Engine.BASIC, AiRouting.Engine.ON_DEVICE, AiRouting.Engine.GEMINI),
-            engines
-        )
+        assertEquals(listOf(AiRouting.Engine.BASIC, AiRouting.Engine.GEMINI), engines)
+    }
+
+    @Test
+    fun onlyTwoModelsRemain() {
+        assertEquals(2, AiModel.entries.size)
+        assertTrue("온디바이스 모델 선택지는 없앴습니다", AiModel.entries.none { it.name.contains("ON_DEVICE") })
+        assertTrue("Qwen 이름도 남지 않습니다", AiModel.entries.none { it.label.contains("Qwen") })
     }
 }

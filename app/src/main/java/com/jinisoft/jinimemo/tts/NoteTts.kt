@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.jinisoft.jinimemo.net.NetworkGate
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -117,9 +118,14 @@ class NoteTts(
         onState(true, "음성 준비 중…", null)
 
         worker.execute {
-            val file = try {
-                edge.synthesize(body, EDGE_TIMEOUT_MS)
-            } catch (t: Throwable) {
+            // '외부 인터넷 연결 허용'이 꺼져 있으면 신경망 음성(Edge)을 부르지 않고 바로 기기 TTS 로.
+            val file = if (NetworkGate.isAllowed) {
+                try {
+                    edge.synthesize(body, EDGE_TIMEOUT_MS)
+                } catch (t: Throwable) {
+                    null
+                }
+            } else {
                 null
             }
             main.post {

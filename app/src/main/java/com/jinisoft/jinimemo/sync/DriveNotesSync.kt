@@ -6,6 +6,7 @@ import com.jinisoft.jinimemo.data.NotesJson
 import com.jinisoft.jinimemo.data.NotesLocalStore
 import com.jinisoft.jinimemo.drive.DriveClient
 import com.jinisoft.jinimemo.drive.DriveException
+import com.jinisoft.jinimemo.net.NetworkGate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,8 @@ class DriveNotesSync(
     private val drive: DriveClient,
     private val onLocalChanged: () -> Unit,
     private val onState: (SyncState, String?) -> Unit,
+    /** 외부 인터넷 연결이 허용되어 있는지(설정 › 인터넷). 꺼져 있으면 드라이브를 건드리지 않습니다. */
+    private val online: () -> Boolean = { NetworkGate.isAllowed },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
@@ -47,6 +50,10 @@ class DriveNotesSync(
 
     fun start() {
         stop()
+        if (!online()) {
+            onState(SyncState.IDLE, NETWORK_OFF_MESSAGE)
+            return
+        }
         active = true
         pollJob = scope.launch {
             onState(SyncState.SYNCING, null)
@@ -59,6 +66,7 @@ class DriveNotesSync(
             }
             while (isActive) {
                 delay(POLL_INTERVAL_MS)
+                if (!online()) continue
                 try {
                     merge()
                 } catch (e: CancellationException) {
@@ -83,7 +91,7 @@ class DriveNotesSync(
 
     /** 폰에서 저장한 뒤 부릅니다. 잠깐 모았다가 한 번에 올립니다. */
     fun publish() {
-        if (!active) return
+        if (!active || !online()) return
         uploadJob?.cancel()
         uploadJob = scope.launch {
             delay(UPLOAD_DELAY_MS)
@@ -99,6 +107,7 @@ class DriveNotesSync(
 
     /** 다른 폰에서 온 변경을 지금 당장 확인합니다(앱을 다시 열었을 때 등). */
     fun pullNow() {
+        if (!online()) return
         scope.launch {
             try {
                 merge()
@@ -111,6 +120,10 @@ class DriveNotesSync(
     }
 
     private suspend fun merge(force: Boolean = false) = mutex.withLock {
+        if (!online()) {
+            onState(SyncState.IDLE, NETWORK_OFF_MESSAGE)
+            return@withLock
+        }
         onState(SyncState.SYNCING, null)
         val id = fileId ?: drive.findFile(NotesJson.FILE_NAME)
         if (id == null) {
@@ -167,5 +180,8 @@ class DriveNotesSync(
     private companion object {
         const val UPLOAD_DELAY_MS = 900L
         const val POLL_INTERVAL_MS = 20_000L
+
+        /** '외부 인터넷 연결 허용'이 꺼져 있을 때 설정 화면에 보여 줄 한 줄. */
+        val NETWORK_OFF_MESSAGE = NetworkGate.blockedMessage("드라이브 동기화")
     }
 }

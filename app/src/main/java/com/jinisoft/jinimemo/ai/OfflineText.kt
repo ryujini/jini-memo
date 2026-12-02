@@ -2,6 +2,7 @@ package com.jinisoft.jinimemo.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.jinisoft.jinimemo.net.NetworkGate
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.vision.digitalink.DigitalInkRecognition
@@ -53,6 +54,14 @@ object OfflineText {
 
             // ② 없으면 한 번 내려받습니다. 내려받기도 같은 시간 제한을 겁니다.
             if (!installed) {
+                // 손글씨 인식 모델은 처음 한 번 Google 서버에서 받아야 하므로 인터넷이 필요합니다.
+                if (NetworkGate.isBlocked) {
+                    return@withContext Result(
+                        null,
+                        NetworkGate.blockedMessage("손글씨 인식 모델 처음 내려받기") +
+                            " 한 번 받아 둔 뒤에는 인터넷 없이도 손글씨를 읽습니다.",
+                    )
+                }
                 onStatus("손글씨 인식 모델을 처음 한 번 내려받는 중입니다…")
                 val downloaded = awaitWithin(HANDWRITING_MODEL_TIMEOUT_MS) {
                     manager.download(model, DownloadConditions.Builder().build()).await()
