@@ -1457,7 +1457,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 try {
                     val client = GoogleCalendarClient { force -> googleAuth.calendarToken(force) }
-                    client.createEvent(event, zone)
+                    // v1.1.9: 화면(메인) 스레드에서 네트워크를 부르지 않도록 IO 스레드로 분리합니다.
+                    withContext(Dispatchers.IO) { client.createEvent(event, zone) }
                     finishSchedule("구글 캘린더에 일정을 등록했습니다.")
                 } catch (consent: CalendarConsentRequired) {
                     _state.update {

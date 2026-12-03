@@ -1,9 +1,9 @@
-# 지니메모 (JiniMemo) v1.1.8
+# 지니메모 (JiniMemo) v1.1.9
 
 안드로이드 네이티브 메모 앱. 글도 손글씨도 사진도 한 메모에 담고, 폰에 먼저 저장한 뒤 Google 계정으로 로그인하면 **내 Google 드라이브의 앱 전용 폴더(`appDataFolder`)** 에 자동으로 동기화됩니다.
 
 - 패키지: `com.jinisoft.jinimemo`
-- 버전: **1.1.8** (`versionCode 10`)
+- 버전: **1.1.9** (`versionCode 11`)
 - 기술: Kotlin · Jetpack Compose · Material 3 · SQLite(로컬) · Google Drive REST v3 · Firebase Authentication(로그인 확인용)
 - 최소 지원: Android 8.0 (API 26)
 - APK: 약 29MB (arm64-v8a, armeabi-v7a). 온디바이스 LLM(MediaPipe)을 뺀 만큼 더 가벼워졌습니다.
@@ -94,6 +94,7 @@
 - 뽑는 방법은 설정의 AI 모델을 따릅니다: **기본**은 앱 안의 한국어 날짜·시간 파서(`내일 오후 3시`, `12월 5일 14:00~15:30`, `다음 주 월요일 저녁 7시 반`, `2시간 동안` 등)가, **제미나이 API**는 `gemini-2.5-flash`가 JSON으로 뽑습니다.
 - **구글 로그인 상태**면 `calendar.events` 권한(처음 한 번 동의)으로 내 기본(`primary`) **구글 캘린더**에 넣습니다. Calendar API 가 꺼져 403이 나면 안내와 함께 **폰 캘린더로 등록** 대체 경로를 보여 줍니다.
 - **비로그인 상태**면 `READ_CALENDAR`/`WRITE_CALENDAR` 권한을 받아 **폰 기본 캘린더**(`CalendarContract`)에 넣고 10분 전 알림도 함께 넣습니다.
+- **v1.1.9 수정**: 구글 캘린더에 등록할 때 나던 `NetworkOnMainThreadException`("구글 캘린더에 등록하지 못했습니다")을 고쳤습니다. 구글 캘린더 요청(토큰 받기 포함)을 모두 `Dispatchers.IO` 스레드에서 보내도록 바꿔, 화면이 멈추지 않고 일정이 정상 등록됩니다.
 
 ### 11. 음성 메모 다음 칸에 자동 받아쓰기(STT) (v1.1.7)
 - 본문에 음성 메모를 넣으면 녹음이 끝난 뒤 자동으로 글자로 바꿔, **음성 블록 바로 다음 칸**에 **시스템 기본 언어(`Locale.getDefault()`)** 로 채웁니다. 커서는 **그 아래 새 칸**으로 옮겨 바로 이어 씁니다.

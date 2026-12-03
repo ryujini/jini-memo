@@ -1,6 +1,7 @@
 package com.jinisoft.jinimemo.calendar
 
 import com.jinisoft.jinimemo.ai.EventDraft
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,6 +26,14 @@ class CalendarApiException(val code: Int, val body: String, message: String) : E
  */
 class GoogleCalendarClient(
     private val tokenProvider: suspend (forceRefresh: Boolean) -> String,
+    /**
+     * 인터넷 요청을 보낼 스레드. 기본은 [Dispatchers.IO] 입니다.
+     * v1.1.9: 화면(메인) 스레드에서 부르더라도 OkHttp 의 동기 요청이 메인 스레드에서 돌아
+     * `NetworkOnMainThreadException` 이 나지 않도록, 요청 전체를 이 디스패처에서 실행합니다.
+     */
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** 테스트에서 진짜 인터넷 대신 가짜 응답을 쓰기 위한 자리. 비어 있으면 실제 요청을 보냅니다. */
+    private val transport: (suspend (payload: String, token: String) -> Pair<Int, String>)? = null,
 ) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -32,7 +41,7 @@ class GoogleCalendarClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val endpoint = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+    private val endpoint = DEFAULT_ENDPOINT
 
     /** 일정을 만들고 만들어진 일정의 id 를 돌려줍니다. */
     suspend fun createEvent(draft: EventDraft, zone: ZoneId): String {
@@ -53,17 +62,24 @@ class GoogleCalendarClient(
             )
         }.toString()
 
-        var token = tokenProvider(false)
-        var response = call(payload, token)
-        if (response.first == 401) {
-            token = tokenProvider(true)
-            response = call(payload, token)
+        // 토큰 받기와 요청 보내기를 모두 IO 스레드에서 합니다(메인 스레드에서는 네트워크 금지).
+        return withContext(dispatcher) {
+            var token = tokenProvider(false)
+            var response = send(payload, token)
+            if (response.first == 401) {
+                token = tokenProvider(true)
+                response = send(payload, token)
+            }
+            val (code, body) = response
+            if (code !in 200..299) throw CalendarApiException(code, body, friendlyMessage(code))
+            runCatching { JSONObject(body).optString("id") }.getOrDefault("")
         }
-        val (code, body) = response
-        if (code !in 200..299) throw CalendarApiException(code, body, friendlyMessage(code))
-        return runCatching { JSONObject(body).optString("id") }.getOrDefault("")
     }
 
+    private suspend fun send(payload: String, token: String): Pair<Int, String> =
+        transport?.invoke(payload, token) ?: call(payload, token)
+
+    /** 이미 [dispatcher] 위에서 불리는 동기 요청. */
     private fun call(payload: String, token: String): Pair<Int, String> {
         val request = Request.Builder()
             .url(endpoint)
@@ -86,6 +102,8 @@ class GoogleCalendarClient(
     }
 
     companion object {
+        private const val DEFAULT_ENDPOINT =
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events"
         private val ISO = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
 
         /** `2026-12-05T15:00:00+09:00` 처럼 시간대까지 붙인 글자. */
