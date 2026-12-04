@@ -251,8 +251,10 @@ class NearbySender(private val context: Context) {
         startOffset: Long,
     ): Boolean {
         val data = link.data ?: return false
+        // 한 번에 쓸 수 있는 양이 우리 프레임보다 작으면 억지로 보내지 않고 Wi-Fi Direct 로 넘깁니다.
+        if (!BleChunk.usable(link.mtu)) return false
         var offset = startOffset
-        val chunk = (link.mtu - 3 - 48).coerceAtLeast(40)
+        val chunk = BleChunk.chunkSize(link.mtu)
         while (offset < packed.totalBytes) {
             if (cancelled) return false
             val bytes = packed.slice(offset, chunk)

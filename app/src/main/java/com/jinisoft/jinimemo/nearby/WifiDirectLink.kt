@@ -224,7 +224,7 @@ class WifiDirectLink(context: Context) {
                 var list: Collection<WifiP2pDevice> = emptyList()
                 manager.requestPeers(channel) { peerList -> list = peerList.deviceList.orEmpty() }
                 list
-            }
+            }.orEmpty()
             if (peers.any { it.deviceAddress.equals(address, ignoreCase = true) }) return true
             Thread.sleep(300L)
         }
@@ -235,8 +235,15 @@ class WifiDirectLink(context: Context) {
      * WifiP2pManager 호출은 메인 스레드에서만 해야 합니다.
      * 결과를 바로 주는 호출은 메인에서 돌리고 값을 받아 옵니다.
      */
-    private fun <T> onMain(block: () -> T): T {
-        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+    private fun <T> onMain(block: () -> T): T? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return try {
+                block()
+            } catch (e: Exception) {
+                Log.w(TAG, "WifiP2p 호출 실패", e)
+                null
+            }
+        }
         val latch = CountDownLatch(1)
         var result: T? = null
         main.post {
@@ -249,8 +256,7 @@ class WifiDirectLink(context: Context) {
             }
         }
         latch.await(3, TimeUnit.SECONDS)
-        @Suppress("UNCHECKED_CAST")
-        return result as T
+        return result
     }
 
     private companion object {
