@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jinisoft.jinimemo.BuildConfig
+import com.jinisoft.jinimemo.nearby.NearbySensitivity
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.sync.SyncState
@@ -64,6 +65,9 @@ fun SettingsScreen(
     onGeminiKey: (String) -> Unit,
     onTheme: (ThemeMode) -> Unit,
     onInternet: (Boolean) -> Unit,
+    onNearbyReceive: (Boolean) -> Unit,
+    onNearbySensitivity: (NearbySensitivity) -> Unit,
+    onOpenOverlayPermission: () -> Unit,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenReleasePage: () -> Unit,
@@ -196,6 +200,88 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            SettingsCard(title = "근거리 전송") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "근거리 수신 대기",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (state.nearbyReceiveEnabled) "켜짐 · 앱을 닫아도 근처 폰의 메모를 받습니다."
+                            else "꺼짐 · 켜면 블루투스로 들어오는 메모를 받습니다.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = state.nearbyReceiveEnabled, onCheckedChange = onNearbyReceive)
+                }
+                Text(
+                    "같은 지니메모끼리 두 폰을 맞대고 보내면, 사진·손글씨·첨부까지 그대로 새 메모로 도착합니다. " +
+                        "작은 메모는 블루투스로 바로, 사진·파일이 붙은 큰 메모는 Wi-Fi Direct 로 받습니다.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "찾는 거리(감도)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                NearbySensitivity.entries.forEach { sensitivity ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = sensitivity == state.nearbySensitivity,
+                                onClick = { onNearbySensitivity(sensitivity) },
+                            )
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = sensitivity == state.nearbySensitivity,
+                            onClick = { onNearbySensitivity(sensitivity) },
+                        )
+                        Column {
+                            Text(
+                                sensitivity.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                sensitivity.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    OutlinedButton(onClick = onOpenOverlayPermission) {
+                        Text("'다른 앱 위에 표시' 설정")
+                    }
+                }
+                Text(
+                    "이 권한을 허용하면 메모가 도착하는 순간 지니메모 화면이 바로 열립니다. 없어도 도착 알림을 한 번 누르면 열립니다.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.nearbyStatus.isNotBlank()) {
+                    Text(
+                        state.nearbyStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
 
             SettingsCard(title = "AI 모델") {

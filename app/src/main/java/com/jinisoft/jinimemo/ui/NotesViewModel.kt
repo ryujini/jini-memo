@@ -43,6 +43,10 @@ import com.jinisoft.jinimemo.media.AudioTranscriber
 import com.jinisoft.jinimemo.net.NetworkGate
 import com.jinisoft.jinimemo.media.BlockStore
 import com.jinisoft.jinimemo.media.VoiceRecorder
+import com.jinisoft.jinimemo.nearby.NearbyPermissions
+import com.jinisoft.jinimemo.nearby.NearbyReceiveService
+import com.jinisoft.jinimemo.nearby.NearbySender
+import com.jinisoft.jinimemo.nearby.NearbySensitivity
 import com.jinisoft.jinimemo.settings.AiModel
 import com.jinisoft.jinimemo.settings.AppSettings
 import com.jinisoft.jinimemo.settings.SettingsStore
@@ -247,6 +251,12 @@ data class NotesUiState(
     /** 홈 화면 위젯에 고정해 보여 줄 메모 ID(비어 있으면 최근 메모). */
     val widgetNoteId: String = "",
 
+    /** 근거리 수신 대기 상태(v1.2.0). */
+    val nearbyReceiveEnabled: Boolean = false,
+    val nearbySensitivity: NearbySensitivity = NearbySensitivity.NORMAL,
+    /** 근거리 수신 대기 안내 문구(권한이 없거나 블루투스가 꺼졌을 때). */
+    val nearbyStatus: String = "",
+
     /** 위젯에서 메모를 열어 달라고 할 때마다 1씩 늘어납니다(설정 화면을 벗어나는 신호). */
     val openEditorSignal: Int = 0,
 ) {
@@ -322,6 +332,9 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(NotesUiState())
     val state: StateFlow<NotesUiState> = _state.asStateFlow()
 
+    /** 근거리 전송(v1.2.0). */
+    private val nearbySender = NearbySender(app.applicationContext)
+
     private var saveJob: Job? = null
     private var inkOcrJob: Job? = null
     private var widgetRefreshJob: Job? = null
@@ -372,6 +385,8 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
                 geminiBuiltIn = settings.geminiBuiltIn,
                 internetAllowed = settings.internetAllowed,
                 widgetNoteId = settings.widgetNoteId,
+                nearbyReceiveEnabled = settings.nearbyReceiveEnabled,
+                nearbySensitivity = settings.nearbySensitivity,
             )
         }
         watchUpdates()
@@ -529,6 +544,11 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     /** 글/손글씨 전환. 손글씨로 넘어가면 키보드를 닫습니다. */
     fun setEditorMode(mode: EditorMode) {
         _state.update { it.copy(editorMode = mode, selectedStrokes = emptySet()) }
+    }
+
+    /** 다른 곳(근거리 수신 서비스 등)에서 저장된 메모를 목록에 반영합니다. */
+    fun reloadNotes() {
+        reload()
     }
 
     /** 지금 글자를 그대로 저장합니다. 화면을 나갈 때 부릅니다. */
@@ -1827,6 +1847,90 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // -- 근거리 전송(v1.2.0) ------------------------------------------------
+
+    /**
+     * 설정 › 근거리 전송의 '근거리 수신 대기'를 켜고 끕니다.
+     * 켜면 앱을 닫아도 받을 수 있게 수신 대기 서비스를 띄웁니다.
+     */
+    fun setNearbyReceive(enabled: Boolean) {
+        settings = settings.copy(nearbyReceiveEnabled = enabled)
+        settingsStore.save(settings)
+        if (!enabled) {
+            NearbyReceiveService.stop(getApplication())
+            _state.update { it.copy(nearbyReceiveEnabled = false, nearbyStatus = "") }
+            return
+        }
+        val missing = NearbyPermissions.missing(getApplication())
+        if (missing.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    nearbyReceiveEnabled = false,
+                    nearbyStatus = "블루투스·주변 기기 권한을 허용한 뒤 다시 켜 주세요.",
+                )
+            }
+            settings = settings.copy(nearbyReceiveEnabled = false)
+            settingsStore.save(settings)
+            return
+        }
+        if (!NearbyPermissions.bluetoothOn(getApplication())) {
+            _state.update {
+                it.copy(
+                    nearbyReceiveEnabled = true,
+                    nearbyStatus = "블루투스가 꺼져 있습니다. 폰에서 블루투스를 켜 주세요.",
+                )
+            }
+            return
+        }
+        val started = NearbyReceiveService.start(getApplication())
+        _state.update {
+            it.copy(
+                nearbyReceiveEnabled = true,
+                nearbyStatus = if (started) "앱을 닫아도 메모를 받습니다." else "수신 대기를 시작하지 못했습니다. 잠시 뒤 다시 켜 주세요.",
+            )
+        }
+    }
+
+    /** 근거리 수신 감도(신호 세기 기준). */
+    fun setNearbySensitivity(sensitivity: NearbySensitivity) {
+        settings = settings.copy(nearbySensitivity = sensitivity)
+        settingsStore.save(settings)
+        _state.update { it.copy(nearbySensitivity = sensitivity) }
+    }
+
+    /** 지금 보고 있는 메모를 근처의 지니메모로 보냅니다. */
+    fun sendNearby() {
+        viewModelScope.launch {
+            persistNow()
+            val id = _state.value.selectedId
+            if (id == null) {
+                _state.update { it.copy(message = "보낼 메모가 아직 저장되지 않았습니다.") }
+                return@launch
+            }
+            val note = withContext(Dispatchers.IO) { store.find(id) }
+            if (note == null || note.isEmpty) {
+                _state.update { it.copy(message = "보낼 내용이 없는 빈 메모입니다.") }
+                return@launch
+            }
+            if (note.isLocked) {
+                _state.update { it.copy(message = "잠금을 풀고 내용을 보고 있을 때만 보낼 수 있습니다.") }
+                return@launch
+            }
+            nearbySender.start(note, settings.nearbySensitivity)
+        }
+    }
+
+    /** 근거리 전송(v1.2.0): 블루투스 저전력으로 찾고 보내고 받으며, 큰 메모는 Wi-Fi Direct 로 옮깁니다. */
+    fun onNearbyPermissionDenied() {
+        _state.update {
+            it.copy(
+                nearbyReceiveEnabled = false,
+                nearbyStatus = "블루투스·주변 기기 권한을 허용한 뒤 다시 시도해 주세요.",
+                message = "근거리 전송에는 블루투스와 주변 기기 권한이 필요합니다.",
+            )
+        }
+    }
+
     /** 고른 모델로 요약을 맡길 엔진과, 쓸 수 없을 때의 안내. */
     private suspend fun aiAnswer(plan: AiRouting.Plan, source: String): AiAnswer {
         val problem = plan.problem
@@ -2138,6 +2242,7 @@ class NotesViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         recorder?.cancel()
         recorder = null
+        nearbySender.cancel()
         AudioPlayer.stop()
         tts.release()
         super.onCleared()

@@ -32,8 +32,8 @@ android {
         applicationId = "com.jinisoft.jinimemo"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.1.9"
+        versionCode = 12
+        versionName = "1.2.0"
 
         // 내장 Gemini 키. 공개 저장소에 키 원문을 적지 않으려고, CI(GitHub Actions)가
         // secret(GEMINI_API_KEY)을 환경변수로 넘겨 줄 때만 빌드에 들어갑니다.

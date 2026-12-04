@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -36,8 +37,15 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.jinisoft.jinimemo.data.Media
+import com.jinisoft.jinimemo.nearby.NearbyEngine
+import com.jinisoft.jinimemo.nearby.NearbyIds
+import com.jinisoft.jinimemo.nearby.NearbyPermissions
+import com.jinisoft.jinimemo.nearby.NearbyPhase
+import com.jinisoft.jinimemo.nearby.NearbyReceiveService
+import com.jinisoft.jinimemo.nearby.NearbySensitivity
 import com.jinisoft.jinimemo.settings.ThemeMode
 import com.jinisoft.jinimemo.ui.CleanupDialogView
+import com.jinisoft.jinimemo.ui.EdgeLightOverlay
 import com.jinisoft.jinimemo.ui.NotesScreen
 import com.jinisoft.jinimemo.ui.NotesViewModel
 import com.jinisoft.jinimemo.ui.OcrDialogView
@@ -103,6 +111,31 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* 허용 여부와 상관없이 다운로드는 이어집니다. */ }
 
+    private var pendingNearby: (() -> Unit)? = null
+
+    /** 근거리 전송 권한(블루투스·주변 기기). 허용하면 미뀨 둔 일을 이어서 합니다. */
+    private val nearbyPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        val action = pendingNearby
+        pendingNearby = null
+        if (granted.values.all { it }) {
+            action?.invoke()
+        } else {
+            viewModel.onNearbyPermissionDenied()
+        }
+    }
+
+    /** 권한이 있으면 바로, 없으면 허용을 받은 뒤 실행합니다. */
+    private fun withNearbyPermissions(action: () -> Unit) {
+        if (NearbyPermissions.granted(this)) {
+            action()
+            return
+        }
+        pendingNearby = action
+        nearbyPermission.launch(NearbyPermissions.all())
+    }
+
     private fun askNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val granted = ContextCompat.checkSelfPermission(
@@ -116,6 +149,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
+            val nearby by NearbyEngine.state.collectAsStateWithLifecycle()
             JiniMemoTheme(mode = state.theme) {
                 val view = LocalView.current
                 val background = MaterialTheme.colorScheme.background
@@ -145,6 +179,16 @@ class MainActivity : ComponentActivity() {
                 // 위젯에서 메모를 열거나 새 메모를 누르면 설정 화면에 있더라도 편집 화면으로 돌아옵니다.
                 LaunchedEffect(state.openEditorSignal) {
                     if (state.openEditorSignal > 0) showSettings = false
+                }
+
+                // 근거리로 받은 메모가 도착하면 바로 화면에 보여 줍니다.
+                LaunchedEffect(nearby.phase, nearby.noteId) {
+                    val noteId = nearby.noteId
+                    if (nearby.phase == NearbyPhase.DONE && !noteId.isNullOrBlank()) {
+                        showSettings = false
+                        viewModel.reloadNotes()
+                        viewModel.requestOpenNote(noteId)
+                    }
                 }
 
                 // 드라이브 접근 동의가 필요하면 그 화면을 띄웁니다.
@@ -190,6 +234,28 @@ class MainActivity : ComponentActivity() {
                                 onGeminiKey = viewModel::setGeminiKey,
                                 onTheme = viewModel::setTheme,
                                 onInternet = viewModel::setInternetAllowed,
+                                onNearbyReceive = { enabled ->
+                                    if (enabled) {
+                                        withNearbyPermissions {
+                                            askNotificationPermissionIfNeeded()
+                                            viewModel.setNearbyReceive(true)
+                                        }
+                                    } else {
+                                        viewModel.setNearbyReceive(false)
+                                    }
+                                },
+                                onNearbySensitivity = viewModel::setNearbySensitivity,
+                                onOpenOverlayPermission = {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${packageName}"),
+                                    )
+                                    try {
+                                        startActivity(intent)
+                                    } catch (e: Exception) {
+                                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
+                                    }
+                                },
                                 onCheckUpdate = viewModel::checkForUpdate,
                                 onInstallUpdate = viewModel::installUpdate,
                                 onOpenReleasePage = {
@@ -234,6 +300,9 @@ class MainActivity : ComponentActivity() {
                                 onRemoveBlock = viewModel::removeBlock,
                                 onPlayAudio = viewModel::toggleBlockAudio,
                                 onOpenSettings = { showSettings = true },
+                                onSendNearby = {
+                                    withNearbyPermissions { viewModel.sendNearby() }
+                                },
                                 onToggleSpeak = viewModel::toggleSpeak,
                                 onPickMedia = {
                                     mediaPicker.launch(
@@ -320,6 +389,11 @@ class MainActivity : ComponentActivity() {
                             hostState = snackbar,
                             modifier = Modifier.align(Alignment.BottomCenter),
                         )
+
+                        // 근거리 전송 불빛(보내는 쪽 RGB·받는 쪽 순백색).
+                        if (nearby.phase != NearbyPhase.IDLE) {
+                            EdgeLightOverlay(state = nearby, modifier = Modifier.fillMaxSize())
+                        }
                     }
                 }
             }
@@ -328,6 +402,8 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         // 새 버전을 미리 받아 두었다는 알림을 보여 주려면 알림 권한이 필요합니다(인터넷을 쓰는 경우에만).
         if (viewModel.state.value.internetAllowed) askNotificationPermissionIfNeeded()
+        // 설정에서 근거리 수신 대기를 켜 두었으면 서비스가 살아 있게 합니다.
+        NearbyReceiveService.ensureRunning(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -338,6 +414,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        if (intent.action == NearbyIds.ACTION_OPEN_NEARBY_NOTE) {
+            val arrivedId = intent.getStringExtra(NearbyIds.EXTRA_NOTE_ID)
+            if (!arrivedId.isNullOrBlank()) {
+                viewModel.reloadNotes()
+                viewModel.requestOpenNote(arrivedId)
+            }
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_NEW_NOTE, false)) {
             intent.removeExtra(EXTRA_NEW_NOTE)
             viewModel.requestNewNote()

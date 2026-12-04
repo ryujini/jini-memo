@@ -16,6 +16,36 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
 
+    <!-- 근거리 전송(v1.2.0) -->
+    <!-- 앱을 닫아도 근처 폰의 메모를 받도록 연결된 기기(블루투스·Wi-Fi Direct) 타입 포그라운드 서비스를 씁니다. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- 안드로이드 11 이하: 블루투스와 위치(기기 찾기에 위치 권한이 필요했습니다). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_COARSE_LOCATION"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="32" />
+    <!-- 안드로이드 12 이상: 찾기·광고·연결 권한. 위치는 쓰지 않습니다(neverForLocation). -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- 안드로이드 13 이상: Wi-Fi Direct 로 큰 메모를 받을 때. -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- 메모가 도착하는 순간 다른 앱 위에서 화면을 꺼내기 위한 권한 안내용(사용자가 설정에서 직접 허용). -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
+
     <!-- 안드로이드 11 이상에서 음성 인식 서비스를 찾을 수 있게 합니다. -->
     <queries>
         <intent>
@@ -71,6 +101,13 @@
             android:name=".update.UpdateService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 근거리 전송 수신 대기(v1.2.0): 앱을 닫아도 근처 폰의 메모를 받습니다.
+             상단에 조용한 알림이 하나 뜨고, 메모가 들어오면 알림으로 알려 줍니다. -->
+        <service
+            android:name=".nearby.NearbyReceiveService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <activity
             android:name=".MainActivity"

@@ -3,6 +3,7 @@ package com.jinisoft.jinimemo.settings
 import android.content.Context
 import com.jinisoft.jinimemo.BuildConfig
 import com.jinisoft.jinimemo.net.NetworkGate
+import com.jinisoft.jinimemo.nearby.NearbySensitivity
 
 /**
  * 빌드에 심어 둔 기본 Gemini 키.
@@ -80,6 +81,12 @@ data class AppSettings(
      * 홈 화면 위젯에 고정해 보여 줄 메모 ID. 비어 있으면 위젯이 가장 최근 메모를 보여 줍니다.
      */
     val widgetNoteId: String = "",
+    /**
+     * 근거리 수신 대기(v1.2.0). 켜면 앱을 닫아도 블루투스로 들어오는 메모를 받습니다.
+     */
+    val nearbyReceiveEnabled: Boolean = false,
+    /** 근거리에서 상대 폰을 '바로 옆'으로 볼 신호 세기 민감도. */
+    val nearbySensitivity: NearbySensitivity = NearbySensitivity.NORMAL,
 ) {
     /** 설정에 내 키가 저장되어 있는지. */
     val geminiKeySaved: Boolean get() = geminiKey.isNotBlank()
@@ -110,6 +117,8 @@ class SettingsStore(context: Context) {
             geminiKey = prefs.getString(KEY_GEMINI, "").orEmpty(),
             internetAllowed = prefs.getBoolean(KEY_INTERNET, true),
             widgetNoteId = prefs.getString(KEY_WIDGET_NOTE, "").orEmpty(),
+            nearbyReceiveEnabled = prefs.getBoolean(KEY_NEARBY_RECEIVE, false),
+            nearbySensitivity = NearbySensitivity.fromStored(prefs.getString(KEY_NEARBY_SENSITIVITY, null)),
         )
         // 서비스·화면이 어디서 읽든 같은 값을 보도록 바로 옮겨 둡니다.
         NetworkGate.set(settings.internetAllowed)
@@ -125,6 +134,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_GEMINI, settings.geminiKey)
             .putBoolean(KEY_INTERNET, settings.internetAllowed)
             .putString(KEY_WIDGET_NOTE, settings.widgetNoteId)
+            .putBoolean(KEY_NEARBY_RECEIVE, settings.nearbyReceiveEnabled)
+            .putString(KEY_NEARBY_SENSITIVITY, settings.nearbySensitivity.name)
             .apply()
         NetworkGate.set(settings.internetAllowed)
     }
@@ -137,6 +148,12 @@ class SettingsStore(context: Context) {
 
     fun setInternetAllowed(allow: Boolean) = update { it.copy(internetAllowed = allow) }
 
+    /** 근거리 수신 대기 켜기/끄기. */
+    fun setNearbyReceive(enabled: Boolean) = update { it.copy(nearbyReceiveEnabled = enabled) }
+
+    /** 근거리 신호 세기 민감도. */
+    fun setNearbySensitivity(sensitivity: NearbySensitivity) = update { it.copy(nearbySensitivity = sensitivity) }
+
     private fun update(change: (AppSettings) -> AppSettings) = save(change(load()))
 
     private companion object {
@@ -146,6 +163,8 @@ class SettingsStore(context: Context) {
         const val KEY_GEMINI = "gemini_key"
         const val KEY_INTERNET = "internet_allowed"
         const val KEY_WIDGET_NOTE = "widget_note"
+        const val KEY_NEARBY_RECEIVE = "nearby_receive"
+        const val KEY_NEARBY_SENSITIVITY = "nearby_sensitivity"
 
         /** 예전 버전이 이 앱에만 받아 둔 온디바이스 모델 경로. 읽지 않고 지우기만 합니다. */
         const val KEY_LEGACY_ON_DEVICE = "on_device_model"

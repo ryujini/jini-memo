@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Card
@@ -114,6 +115,7 @@ fun NotesScreen(
     onRemoveBlock: (BlockItem) -> Unit,
     onPlayAudio: (BlockItem) -> Unit,
     onOpenSettings: () -> Unit,
+    onSendNearby: () -> Unit,
     onToggleSpeak: () -> Unit,
     onPickMedia: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -184,6 +186,10 @@ fun NotesScreen(
                     }
                     IconButton(onClick = onNewNote) {
                         Icon(Icons.Filled.Add, contentDescription = "새 메모")
+                    }
+                    // 근거리로 보내기(v1.2.0): 지금 보고 있는 메모를 바로 앞 폰에 보냅니다.
+                    IconButton(onClick = onSendNearby, enabled = state.selectedId != null) {
+                        Icon(Icons.Filled.Send, contentDescription = "근거리로 보내기")
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "설정")
